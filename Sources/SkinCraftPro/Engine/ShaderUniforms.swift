@@ -133,39 +133,44 @@ public struct GPUSkinRetouchUniforms: Sendable {
         )
         self.toneParams1 = SIMD4<Float>(settings.skinTone.tanBronze, 0, 0, 0)
 
+        let lipMul: Float = settings.makeup.lipsEnabled ? 1.0 : 0.0
+        let blushMul: Float = settings.makeup.blushEnabled ? 1.0 : 0.0
+        let eyesMul: Float = settings.makeup.eyesEnabled ? 1.0 : 0.0
+        let sculptMul: Float = settings.makeup.sculptEnabled ? 1.0 : 0.0
+
         self.lipColorAndIntensity = SIMD4<Float>(
             settings.makeup.lipColor.r,
             settings.makeup.lipColor.g,
             settings.makeup.lipColor.b,
-            settings.makeup.lipIntensity
+            settings.makeup.lipIntensity * lipMul
         )
         self.lipFinish = SIMD4<Float>(
-            settings.makeup.lipGloss,
-            settings.makeup.lipSmoothing,
-            settings.makeup.teethWhitening,
+            settings.makeup.lipGloss * lipMul,
+            settings.makeup.lipSmoothing * lipMul,
+            settings.makeup.teethWhitening * sculptMul,
             0
         )
         self.blushColorAndIntensity = SIMD4<Float>(
             settings.makeup.blushColor.r,
             settings.makeup.blushColor.g,
             settings.makeup.blushColor.b,
-            settings.makeup.blushIntensity
+            settings.makeup.blushIntensity * blushMul
         )
         self.eyeshadowColorAndIntensity = SIMD4<Float>(
             settings.makeup.eyeshadowColor.r,
             settings.makeup.eyeshadowColor.g,
             settings.makeup.eyeshadowColor.b,
-            settings.makeup.eyeshadowIntensity
+            settings.makeup.eyeshadowIntensity * eyesMul
         )
         self.eyeMakeupParams = SIMD4<Float>(
-            settings.makeup.eyeBrighten,
-            settings.makeup.irisClarity,
-            settings.makeup.eyelinerIntensity,
-            settings.makeup.eyebrowEnhance
+            settings.makeup.eyeBrighten * eyesMul,
+            settings.makeup.irisClarity * eyesMul,
+            settings.makeup.eyelinerIntensity * eyesMul,
+            settings.makeup.eyebrowEnhance * eyesMul
         )
         self.sculptParams = SIMD4<Float>(
-            settings.makeup.contourIntensity,
-            settings.makeup.highlightIntensity,
+            settings.makeup.contourIntensity * sculptMul,
+            settings.makeup.highlightIntensity * sculptMul,
             settings.makeup.blushSoftness,
             0
         )

@@ -297,12 +297,21 @@ public struct InspectorPanelsView: View {
 
     private var makeupSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            PanelHeader(title: "Perbaiki Makeup", subtitle: "Precision Landmark-Aligned Beauty Retouching")
+            PanelHeader(title: "Perbaiki Makeup", subtitle: "Klik ON/OFF pada setiap fitur makeup untuk aktif/nonaktif cepat")
 
             // Lips
-            GroupBox("Lips (Bibir)") {
+            ToggleableSectionBox(
+                title: "Lips (Bibir)",
+                isOn: $vm.settings.makeup.lipsEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    if enabled && vm.settings.makeup.lipIntensity < 0.01 {
+                        vm.settings.makeup.lipIntensity = 0.35
+                    }
+                }
+            ) {
                 VStack(alignment: .leading, spacing: 10) {
-                    StudioSlider(title: "Lipstick Intensity", value: $vm.settings.makeup.lipIntensity, defaultValue: 0.0, accent: .pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Lipstick Intensity", value: $vm.settings.makeup.lipIntensity, defaultValue: 0.35, accent: .pink, onStart: vm.pushUndoSnapshot)
                     SwatchPickerRow(
                         label: "Lip Shade",
                         swatches: [.lipNaturalRose, .lipCoralPeach, .lipClassicRed, .lipBerryPlum, .lipNudePink],
@@ -311,11 +320,19 @@ public struct InspectorPanelsView: View {
                     StudioSlider(title: "Lip Gloss / Shine", value: $vm.settings.makeup.lipGloss, defaultValue: 0.15, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Lip Line Smoothing", value: $vm.settings.makeup.lipSmoothing, defaultValue: 0.20, onStart: vm.pushUndoSnapshot)
                 }
-                .padding(.vertical, 4)
             }
 
-            // Blush
-            GroupBox("Cheek Blush (Perona Pipi)") {
+            // Cheek Blush
+            ToggleableSectionBox(
+                title: "Cheek Blush (Perona Pipi)",
+                isOn: $vm.settings.makeup.blushEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    if enabled && vm.settings.makeup.blushIntensity < 0.01 {
+                        vm.settings.makeup.blushIntensity = 0.28
+                    }
+                }
+            ) {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("Placement", selection: $vm.settings.makeup.blushStyle) {
                         ForEach(BlushStyle.allCases) { style in
@@ -324,18 +341,30 @@ public struct InspectorPanelsView: View {
                     }
                     .pickerStyle(.segmented)
 
-                    StudioSlider(title: "Blush Intensity", value: $vm.settings.makeup.blushIntensity, defaultValue: 0.0, accent: .pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Blush Intensity", value: $vm.settings.makeup.blushIntensity, defaultValue: 0.28, accent: .pink, onStart: vm.pushUndoSnapshot)
                     SwatchPickerRow(
                         label: "Blush Tone",
                         swatches: [.blushSoftRose, .blushWarmPeach, .blushTerracotta],
                         selected: $vm.settings.makeup.blushColor
                     )
                 }
-                .padding(.vertical, 4)
             }
 
             // Eyes & Brows
-            GroupBox("Eyes & Eyebrows (Mata & Alis)") {
+            ToggleableSectionBox(
+                title: "Eyes & Eyebrows (Mata & Alis)",
+                isOn: $vm.settings.makeup.eyesEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    let m = vm.settings.makeup
+                    let allZero = m.eyeBrighten < 0.01 && m.irisClarity < 0.01 && m.eyeshadowIntensity < 0.01 && m.eyelinerIntensity < 0.01 && m.eyebrowEnhance < 0.01
+                    if enabled && allZero {
+                        vm.settings.makeup.eyeBrighten = 0.30
+                        vm.settings.makeup.irisClarity = 0.22
+                        vm.settings.makeup.eyebrowEnhance = 0.18
+                    }
+                }
+            ) {
                 VStack(alignment: .leading, spacing: 10) {
                     StudioSlider(title: "Eye Brighten (Sclera)", value: $vm.settings.makeup.eyeBrighten, defaultValue: 0.25, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Iris Clarity & Sparkle", value: $vm.settings.makeup.irisClarity, defaultValue: 0.20, onStart: vm.pushUndoSnapshot)
@@ -348,17 +377,28 @@ public struct InspectorPanelsView: View {
                     StudioSlider(title: "Eyeliner / Lash Line", value: $vm.settings.makeup.eyelinerIntensity, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Eyebrow Definition", value: $vm.settings.makeup.eyebrowEnhance, defaultValue: 0.15, onStart: vm.pushUndoSnapshot)
                 }
-                .padding(.vertical, 4)
             }
 
             // Teeth & Contour/Highlight
-            GroupBox("Teeth & Face Sculpting") {
+            ToggleableSectionBox(
+                title: "Teeth & Face Sculpting",
+                isOn: $vm.settings.makeup.sculptEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    let m = vm.settings.makeup
+                    let allZero = m.teethWhitening < 0.01 && m.contourIntensity < 0.01 && m.highlightIntensity < 0.01
+                    if enabled && allZero {
+                        vm.settings.makeup.teethWhitening = 0.25
+                        vm.settings.makeup.contourIntensity = 0.18
+                        vm.settings.makeup.highlightIntensity = 0.20
+                    }
+                }
+            ) {
                 VStack(spacing: 10) {
                     StudioSlider(title: "Teeth Whitening", value: $vm.settings.makeup.teethWhitening, defaultValue: 0.20, accent: .cyan, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Cheek & Jaw Contour", value: $vm.settings.makeup.contourIntensity, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Nose & Cheek Highlight", value: $vm.settings.makeup.highlightIntensity, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
                 }
-                .padding(.vertical, 4)
             }
         }
     }
@@ -482,6 +522,51 @@ private struct PanelHeader: View {
             Text(subtitle)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+@MainActor
+private struct ToggleableSectionBox<Content: View>: View {
+    let title: String
+    @Binding var isOn: Bool
+    var onToggle: (@MainActor (Bool) -> Void)? = nil
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        GroupBox {
+            content()
+                .padding(.vertical, 4)
+                .opacity(isOn ? 1.0 : 0.42)
+                .disabled(!isOn)
+        } label: {
+            HStack {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isOn ? Color.white : Color.secondary)
+                Spacer()
+                Button {
+                    let next = !isOn
+                    onToggle?(next)
+                    isOn = next
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(isOn ? Color.white : Color.secondary.opacity(0.6))
+                            .frame(width: 5, height: 5)
+                        Text(isOn ? "ON" : "OFF")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .foregroundStyle(isOn ? Color.white : Color.secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill(isOn ? Color.pink : Color.white.opacity(0.10))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Klik untuk aktifkan / matikan \(title)")
+            }
         }
     }
 }

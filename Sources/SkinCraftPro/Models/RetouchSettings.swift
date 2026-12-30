@@ -189,6 +189,12 @@ public struct BlemishRemovalSettings: Codable, Equatable, Sendable {
 // MARK: - Makeup Enhancement (Perbaiki Makeup)
 
 public struct MakeupSettings: Codable, Equatable, Sendable {
+    // Section Master Toggles (On/Off)
+    public var lipsEnabled: Bool = false
+    public var blushEnabled: Bool = false
+    public var eyesEnabled: Bool = true
+    public var sculptEnabled: Bool = true
+
     // Lips
     public var lipIntensity: Float = 0.0         // 0..1
     public var lipColor: RGBColor = .lipNaturalRose
@@ -256,6 +262,10 @@ public struct RetouchSettings: Codable, Equatable, Sendable {
         s.smoothing.underEyeBrighten = 0
         s.smoothing.wrinkleSoften = 0
         s.blemish.autoAcneRemoval = 0
+        s.makeup.lipsEnabled = false
+        s.makeup.blushEnabled = false
+        s.makeup.eyesEnabled = false
+        s.makeup.sculptEnabled = false
         s.makeup.eyeBrighten = 0
         s.makeup.irisClarity = 0
         s.makeup.eyebrowEnhance = 0
@@ -304,6 +314,8 @@ public struct RetouchPreset: Identifiable, Codable, Equatable, Sendable {
         natural.smoothing.reduceRedness = 0.22
         natural.smoothing.underEyeBrighten = 0.28
         natural.blemish.autoAcneRemoval = 0.48
+        natural.makeup.eyesEnabled = true
+        natural.makeup.sculptEnabled = true
         natural.makeup.eyeBrighten = 0.25
         natural.makeup.irisClarity = 0.18
         natural.makeup.teethWhitening = 0.20
@@ -331,6 +343,10 @@ public struct RetouchPreset: Identifiable, Codable, Equatable, Sendable {
         glamour.smoothing.deShine = 0.45
         glamour.smoothing.underEyeBrighten = 0.48
         glamour.blemish.autoAcneRemoval = 0.68
+        glamour.makeup.lipsEnabled = true
+        glamour.makeup.blushEnabled = true
+        glamour.makeup.eyesEnabled = true
+        glamour.makeup.sculptEnabled = true
         glamour.makeup.lipIntensity = 0.42
         glamour.makeup.lipColor = .lipNaturalRose
         glamour.makeup.lipGloss = 0.35
@@ -353,6 +369,10 @@ public struct RetouchPreset: Identifiable, Codable, Equatable, Sendable {
         bridal.smoothing.deShine = 0.40
         bridal.smoothing.underEyeBrighten = 0.42
         bridal.blemish.autoAcneRemoval = 0.60
+        bridal.makeup.lipsEnabled = true
+        bridal.makeup.blushEnabled = true
+        bridal.makeup.eyesEnabled = true
+        bridal.makeup.sculptEnabled = true
         bridal.makeup.lipIntensity = 0.36
         bridal.makeup.lipColor = .lipNudePink
         bridal.makeup.lipGloss = 0.30
@@ -388,6 +408,9 @@ public struct RetouchPreset: Identifiable, Codable, Equatable, Sendable {
         golden.smoothing.preservePores = 0.76
         golden.smoothing.deShine = 0.22
         golden.blemish.autoAcneRemoval = 0.45
+        golden.makeup.lipsEnabled = true
+        golden.makeup.blushEnabled = true
+        golden.makeup.sculptEnabled = true
         golden.makeup.blushIntensity = 0.24
         golden.makeup.blushStyle = .sunKissed
         golden.makeup.blushColor = .blushTerracotta

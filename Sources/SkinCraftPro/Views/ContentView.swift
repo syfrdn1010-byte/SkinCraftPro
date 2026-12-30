@@ -249,7 +249,7 @@ public struct ContentView: View {
             // Zoom Controls
             HStack(spacing: 6) {
                 Button {
-                    vm.zoomScale = max(0.35, vm.zoomScale - 0.25)
+                    vm.zoomScale = max(0.25, vm.zoomScale - 0.25)
                 } label: {
                     Image(systemName: "minus.magnifyingglass")
                 }
@@ -257,10 +257,10 @@ public struct ContentView: View {
 
                 Text("\(Int(vm.zoomScale * 100))%")
                     .font(.caption.monospacedDigit())
-                    .frame(width: 40)
+                    .frame(width: 44)
 
                 Button {
-                    vm.zoomScale = min(6.0, vm.zoomScale + 0.25)
+                    vm.zoomScale = min(8.0, vm.zoomScale + 0.25)
                 } label: {
                     Image(systemName: "plus.magnifyingglass")
                 }
