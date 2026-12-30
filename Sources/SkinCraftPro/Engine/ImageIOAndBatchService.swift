@@ -35,6 +35,9 @@ public struct ExportOptions: Sendable {
     public var jpegQuality: Double = 0.94
     public var filenameSuffix: String = "_retouched"
 
+    public var utType: UTType { format.utType }
+    public var fileExtension: String { format.fileExtension }
+
     public init() {}
 }
 
@@ -76,7 +79,7 @@ public final class ImageIOAndBatchService {
     public static func save(cgImage: CGImage, to url: URL, options: ExportOptions) throws {
         guard let dest = CGImageDestinationCreateWithURL(
             url as CFURL,
-            options.utType.identifier as CFString,
+            options.format.utType.identifier as CFString,
             1,
             nil
         ) else {
@@ -121,7 +124,7 @@ public final class ImageIOAndBatchService {
             )
 
             let baseName = url.deletingPathExtension().lastPathComponent
-            let outURL = outputDirectory.appendingPathComponent("\(baseName)\(exportOptions.filenameSuffix).\(exportOptions.fileExtension)")
+            let outURL = outputDirectory.appendingPathComponent("\(baseName)\(exportOptions.filenameSuffix).\(exportOptions.format.fileExtension)")
             try save(cgImage: rendered, to: outURL, options: exportOptions)
             successCount += 1
         }

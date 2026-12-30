@@ -377,7 +377,7 @@ public final class RetouchEditorViewModel: ObservableObject {
         panel.title = "Export Retouched Portrait"
         panel.allowedContentTypes = [exportOptions.format.utType]
         let baseName = sourceURL?.deletingPathExtension().lastPathComponent ?? "portrait"
-        panel.nameFieldStringValue = "\(baseName)\(exportOptions.filenameSuffix).\(exportOptions.fileExtension)"
+        panel.nameFieldStringValue = "\(baseName)\(exportOptions.filenameSuffix).\(exportOptions.format.fileExtension)"
 
         guard panel.runModal() == .OK, let outURL = panel.url else { return }
 

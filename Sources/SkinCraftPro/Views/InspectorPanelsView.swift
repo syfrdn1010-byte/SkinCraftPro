@@ -7,10 +7,14 @@ import SwiftUI
 /// 4. Makeup Enhancement (Perbaiki Makeup)
 /// 5. Skin Tone & Color Grading
 /// 6. Studio & Custom Presets
+private final class PresetFormState: ObservableObject {
+    @Published var newPresetName: String = ""
+    @Published var showingSavePresetField: Bool = false
+}
+
 public struct InspectorPanelsView: View {
     @ObservedObject var vm: RetouchEditorViewModel
-    @State private var newPresetName: String = ""
-    @State private var showingSavePresetField: Bool = false
+    @StateObject private var presetForm = PresetFormState()
 
     public init(vm: RetouchEditorViewModel) {
         self.vm = vm
@@ -345,21 +349,21 @@ public struct InspectorPanelsView: View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader(title: "Studio Presets", subtitle: "One-Click SkinFiner-Style Looks")
 
-            if showingSavePresetField {
+            if presetForm.showingSavePresetField {
                 HStack {
-                    TextField("Preset name…", text: $newPresetName)
+                    TextField("Preset name…", text: $presetForm.newPresetName)
                         .textFieldStyle(.roundedBorder)
                     Button("Save") {
-                        vm.saveCurrentAsCustomPreset(name: newPresetName)
-                        newPresetName = ""
-                        showingSavePresetField = false
+                        vm.saveCurrentAsCustomPreset(name: presetForm.newPresetName)
+                        presetForm.newPresetName = ""
+                        presetForm.showingSavePresetField = false
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(newPresetName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(presetForm.newPresetName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             } else {
                 Button {
-                    showingSavePresetField = true
+                    presetForm.showingSavePresetField = true
                 } label: {
                     Label("Save Current Settings as Preset", systemImage: "plus.circle.fill")
                         .frame(maxWidth: .infinity)

@@ -3,6 +3,8 @@ import AppKit
 import UniformTypeIdentifiers
 
 private final class CanvasGestureState: ObservableObject {
+    @Published var hoverPoint: CGPoint?
+    @Published var isTargetedDrop: Bool = false
     var isDraggingStroke: Bool = false
     var lastNormStrokePoint: CGPoint?
     var dragStartPan: CGSize = .zero
@@ -14,9 +16,6 @@ private final class CanvasGestureState: ObservableObject {
 /// Manual Skin Mask Painting, and Apple Vision Landmark Visualization.
 public struct RetouchCanvasView: View {
     @ObservedObject var vm: RetouchEditorViewModel
-
-    @State private var hoverPoint: CGPoint?
-    @State private var isTargetedDrop: Bool = false
     @StateObject private var gestureState = CanvasGestureState()
 
     public init(vm: RetouchEditorViewModel) {
@@ -76,7 +75,7 @@ public struct RetouchCanvasView: View {
                     )
 
                     // Live brush cursor circle matching exact GPU radius
-                    if let pt = hoverPoint, vm.activeTool != .inspect {
+                    if let pt = gestureState.hoverPoint, vm.activeTool != .inspect {
                         let minDim = min(displayRect.width, displayRect.height)
                         let cursorDia = max(8, CGFloat(vm.brushRadiusNorm) * minDim * 2.0)
                         Circle()
@@ -129,18 +128,18 @@ public struct RetouchCanvasView: View {
             .onContinuousHover(coordinateSpace: .local) { phase in
                 switch phase {
                 case .active(let pt):
-                    hoverPoint = pt
+                    gestureState.hoverPoint = pt
                 case .ended:
-                    hoverPoint = nil
+                    gestureState.hoverPoint = nil
                 }
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, dash: [8]))
                     .padding(10)
-                    .opacity(isTargetedDrop ? 1 : 0)
+                    .opacity(gestureState.isTargetedDrop ? 1 : 0)
             )
-            .onDrop(of: [.fileURL], isTargeted: $isTargetedDrop) { providers in
+            .onDrop(of: [.fileURL], isTargeted: $gestureState.isTargetedDrop) { providers in
                 handleDrop(providers: providers)
             }
         }

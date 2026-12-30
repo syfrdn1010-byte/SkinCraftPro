@@ -61,12 +61,16 @@ public struct ExportSheetView: View {
     }
 }
 
+private final class BatchSelectionState: ObservableObject {
+    @Published var selectedInputURLs: [URL] = []
+    @Published var outputFolderURL: URL?
+}
+
 public struct BatchExportSheetView: View {
     @ObservedObject var vm: RetouchEditorViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedInputURLs: [URL] = []
-    @State private var outputFolderURL: URL?
+    @StateObject private var selection = BatchSelectionState()
 
     public init(vm: RetouchEditorViewModel) {
         self.vm = vm
@@ -80,14 +84,14 @@ public struct BatchExportSheetView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            GroupBox("1. Input Portraits (\(selectedInputURLs.count) selected)") {
+            GroupBox("1. Input Portraits (\(selection.selectedInputURLs.count) selected)") {
                 HStack {
-                    Text(selectedInputURLs.isEmpty ? "No photos selected" : "\(selectedInputURLs.count) photos ready")
+                    Text(selection.selectedInputURLs.isEmpty ? "No photos selected" : "\(selection.selectedInputURLs.count) photos ready")
                         .font(.callout)
                     Spacer()
                     Button("Select Photos…") {
                         if let urls = pickInputPhotos() {
-                            selectedInputURLs = urls
+                            selection.selectedInputURLs = urls
                         }
                     }
                 }
@@ -97,14 +101,14 @@ public struct BatchExportSheetView: View {
             GroupBox("2. Output Folder & Format") {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text(outputFolderURL?.path ?? "Choose destination folder…")
+                        Text(selection.outputFolderURL?.path ?? "Choose destination folder…")
                             .font(.caption)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
                         Button("Choose Folder…") {
                             if let url = pickOutputFolder() {
-                                outputFolderURL = url
+                                selection.outputFolderURL = url
                             }
                         }
                     }
@@ -132,13 +136,13 @@ public struct BatchExportSheetView: View {
                 Button("Close") { dismiss() }
                 Spacer()
                 Button("Start Batch Retouch") {
-                    if let outDir = outputFolderURL {
-                        vm.runBatchProcess(inputURLs: selectedInputURLs, outputDirectory: outDir)
+                    if let outDir = selection.outputFolderURL {
+                        vm.runBatchProcess(inputURLs: selection.selectedInputURLs, outputDirectory: outDir)
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.pink)
-                .disabled(selectedInputURLs.isEmpty || outputFolderURL == nil || vm.isExporting)
+                .disabled(selection.selectedInputURLs.isEmpty || selection.outputFolderURL == nil || vm.isExporting)
             }
         }
         .padding(20)
