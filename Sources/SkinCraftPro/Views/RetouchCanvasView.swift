@@ -158,7 +158,7 @@ public struct RetouchCanvasView: View {
                     .frame(width: 92, height: 92)
                 Image(systemName: "person.crop.rectangle.badge.plus")
                     .font(.system(size: 38, weight: .light))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(Color.white.opacity(0.92))
             }
 
             VStack(spacing: 6) {
@@ -309,11 +309,12 @@ public struct RetouchCanvasView: View {
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
         guard let first = providers.first else { return false }
+        let viewModel = vm
         first.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
             guard let data = item as? Data,
                   let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
             Task { @MainActor in
-                vm.loadImage(from: url)
+                viewModel.loadImage(from: url)
             }
         }
         return true
@@ -372,13 +373,13 @@ private struct FaceLandmarksOverlay: View {
     var body: some View {
         Canvas { ctx, _ in
             for face in analysis.faces {
-                drawPolygon(face.fullFaceOval.points, in: ctx, color: .cyan.opacity(0.75), lineWidth: 1.4, closed: true)
-                drawPolygon(face.leftEye.points, in: ctx, color: .yellow.opacity(0.85), lineWidth: 1.2, closed: true)
-                drawPolygon(face.rightEye.points, in: ctx, color: .yellow.opacity(0.85), lineWidth: 1.2, closed: true)
-                drawPolygon(face.leftEyebrow.points, in: ctx, color: .orange.opacity(0.75), lineWidth: 1.1, closed: false)
-                drawPolygon(face.rightEyebrow.points, in: ctx, color: .orange.opacity(0.75), lineWidth: 1.1, closed: false)
-                drawPolygon(face.outerLips.points, in: ctx, color: .pink.opacity(0.9), lineWidth: 1.4, closed: true)
-                drawPolygon(face.noseCrest.points, in: ctx, color: .mint.opacity(0.75), lineWidth: 1.2, closed: false)
+                drawPolygon(face.fullFaceOval.points, in: ctx, color: Color.cyan.opacity(0.75), lineWidth: 1.4, closed: true)
+                drawPolygon(face.leftEye.points, in: ctx, color: Color.yellow.opacity(0.85), lineWidth: 1.2, closed: true)
+                drawPolygon(face.rightEye.points, in: ctx, color: Color.yellow.opacity(0.85), lineWidth: 1.2, closed: true)
+                drawPolygon(face.leftEyebrow.points, in: ctx, color: Color.orange.opacity(0.75), lineWidth: 1.1, closed: false)
+                drawPolygon(face.rightEyebrow.points, in: ctx, color: Color.orange.opacity(0.75), lineWidth: 1.1, closed: false)
+                drawPolygon(face.outerLips.points, in: ctx, color: Color.pink.opacity(0.9), lineWidth: 1.4, closed: true)
+                drawPolygon(face.noseCrest.points, in: ctx, color: Color.mint.opacity(0.75), lineWidth: 1.2, closed: false)
             }
         }
     }
@@ -409,7 +410,7 @@ private struct HealSpotsOverlay: View {
                 let cy = CGFloat(spot.centerY) * size.height
                 let r = max(4, CGFloat(spot.radius) * minDim)
                 let rect = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
-                ctx.stroke(Path(ellipseIn: rect), with: .color(.yellow.opacity(0.65)), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                ctx.stroke(Path(ellipseIn: rect), with: .color(Color.yellow.opacity(0.65)), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
             }
         }
     }

@@ -247,8 +247,6 @@ kernel void spotAndAutoAcneHeal(
 
         float3 ringSum = float3(0.0f);
         float  ringWeightSum = 0.0f;
-        float  ringLumaMin = 10.0f;
-        float  ringLumaMax = -1.0f;
         float3 ringSqSum = float3(0.0f);
 
         for (int i = 0; i < 8; ++i) {
@@ -267,10 +265,6 @@ kernel void spotAndAutoAcneHeal(
             ringSum += c1 * w1 + c2 * w2;
             ringSqSum += (c1 * c1) * w1 + (c2 * c2) * w2;
             ringWeightSum += (w1 + w2);
-
-            float l1 = luma709(c1);
-            ringLumaMin = min(ringLumaMin, l1);
-            ringLumaMax = max(ringLumaMax, l1);
         }
 
         float3 ringMean = ringSum / max(ringWeightSum, 0.0001f);
@@ -311,7 +305,7 @@ kernel void spotAndAutoAcneHeal(
     }
 
     // 2. Manual Spot Healing Brush Strokes (User-clicked acne / mole / scar removal)
-    int spotCount = min(u.manualSpotCount, 128);
+    int spotCount = min(u.manualSpotCount, 120);
     if (spotCount > 0) {
         float minDim = min(size.x, size.y);
         float2 aspect = size / minDim;
@@ -452,7 +446,6 @@ kernel void skinAndMakeupComposite(
     float2 uv = (float2(gid) + 0.5f) / size;
 
     float4 origSample = sourceTex.sample(linSampler, uv);
-    float3 orig = origSample.rgb;
 
     // Compare mode: Before Only
     if (u.compareMode == 2) {

@@ -40,7 +40,7 @@ public struct InspectorPanelsView: View {
                             RoundedRectangle(cornerRadius: 7)
                                 .stroke(vm.activeTab == tab ? Color.pink.opacity(0.8) : Color.clear, lineWidth: 1)
                         )
-                        .foregroundStyle(vm.activeTab == tab ? .white : .secondary)
+                        .foregroundStyle(vm.activeTab == tab ? Color.white : Color.secondary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -127,7 +127,7 @@ public struct InspectorPanelsView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
-                        .tint(vm.activeTool == .maskAdd ? .pink : .secondary)
+                        .tint(vm.activeTool == .maskAdd ? Color.pink : Color.secondary)
 
                         Button {
                             vm.activeTool = .maskErase
@@ -137,7 +137,7 @@ public struct InspectorPanelsView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
-                        .tint(vm.activeTool == .maskErase ? .cyan : .secondary)
+                        .tint(vm.activeTool == .maskErase ? Color.cyan : Color.secondary)
                     }
 
                     StudioSlider(title: "Brush Size", value: $vm.brushRadiusNorm, range: 0.005...0.09, defaultValue: 0.024, percentScale: 1000)
@@ -219,7 +219,7 @@ public struct InspectorPanelsView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(vm.activeTool == .spotHeal ? .yellow : .pink)
+                    .tint(vm.activeTool == .spotHeal ? Color.yellow : Color.pink)
 
                     StudioSlider(title: "Heal Brush Size", value: $vm.brushRadiusNorm, range: 0.005...0.06, defaultValue: 0.018, percentScale: 1000)
                     StudioSlider(title: "Heal Blend Strength", value: $vm.healSpotStrength, defaultValue: 0.92)
@@ -434,6 +434,7 @@ private struct PanelHeader: View {
     }
 }
 
+@MainActor
 private struct StudioSlider: View {
     let title: String
     @Binding var value: Float
@@ -441,14 +442,14 @@ private struct StudioSlider: View {
     var defaultValue: Float = 0
     var percentScale: Float = 100
     var accent: Color = .accentColor
-    var onStart: (() -> Void)? = nil
+    var onStart: (@MainActor () -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 4) {
             HStack {
                 Text(title)
                     .font(.caption)
-                    .foregroundStyle(.primary.opacity(0.92))
+                    .foregroundStyle(Color.primary.opacity(0.92))
                     .onTapGesture(count: 2) {
                         onStart?()
                         value = defaultValue
@@ -465,7 +466,11 @@ private struct StudioSlider: View {
                 ),
                 in: Double(range.lowerBound)...Double(range.upperBound),
                 onEditingChanged: { editing in
-                    if editing { onStart?() }
+                    if editing {
+                        MainActor.assumeIsolated {
+                            onStart?()
+                        }
+                    }
                 }
             )
             .controlSize(.small)

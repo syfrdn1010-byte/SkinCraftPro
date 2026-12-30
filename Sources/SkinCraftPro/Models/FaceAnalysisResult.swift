@@ -3,7 +3,7 @@ import CoreGraphics
 import simd
 
 /// Normalized landmark polygon in top-left image coordinate space (0...1, 0...1).
-public struct NormalizedPolygon: Equatable {
+public struct NormalizedPolygon: Equatable, Sendable {
     public var points: [CGPoint]
 
     public init(points: [CGPoint]) {
@@ -30,7 +30,7 @@ public struct NormalizedPolygon: Equatable {
 }
 
 /// Complete geometric representation of a single detected face in top-left normalized coordinates.
-public struct DetectedFaceGeometry: Identifiable, Equatable {
+public struct DetectedFaceGeometry: Identifiable, Equatable, Sendable {
     public let id = UUID()
     public var boundingBox: CGRect
     public var faceContour: NormalizedPolygon
@@ -80,7 +80,7 @@ public struct DetectedFaceGeometry: Identifiable, Equatable {
 
 /// Adaptive skin chromaticity statistics sampled directly from the detected face's cheeks & forehead.
 /// Enables accurate auto-skin selection across all Fitzpatrick skin types (I–VI) and lighting conditions.
-public struct AdaptiveSkinProfile: Equatable {
+public struct AdaptiveSkinProfile: Equatable, Sendable {
     /// Mean skin color in normalized YCbCr [0..1]
     public var meanYCbCr: SIMD3<Float>
     /// Standard deviation in YCbCr [0..1]
@@ -96,7 +96,7 @@ public struct AdaptiveSkinProfile: Equatable {
 }
 
 /// Output of Apple Vision Neural Engine face & person analysis.
-public struct FaceAnalysisResult {
+public struct FaceAnalysisResult: @unchecked Sendable {
     public var faces: [DetectedFaceGeometry]
     public var skinProfile: AdaptiveSkinProfile
     /// RGBA8 image: R = face skin region, G = outer lips (minus inner mouth), B = eyes+brows exclusion, A = inner teeth/mouth

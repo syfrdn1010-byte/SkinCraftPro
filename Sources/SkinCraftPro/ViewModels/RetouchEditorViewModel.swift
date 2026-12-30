@@ -93,7 +93,7 @@ public final class RetouchEditorViewModel: ObservableObject {
     @Published public private(set) var canUndo: Bool = false
     @Published public private(set) var canRedo: Bool = false
 
-    private var renderWorkItem: DispatchWorkItem?
+    private var renderTask: Task<Void, Never>?
     private let customPresetsKey = "SkinCraftPro.CustomPresets.v1"
 
     public init() {
@@ -206,13 +206,13 @@ public final class RetouchEditorViewModel: ObservableObject {
 
     public func scheduleRender() {
         guard originalCGImage != nil else { return }
-        renderWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
+        renderTask?.cancel()
+        renderTask = Task { @MainActor [weak self] in
+            // Coalesce rapid slider drags to ~60Hz
+            try? await Task.sleep(nanoseconds: 12_000_000)
+            guard !Task.isCancelled else { return }
             self?.renderImmediately()
         }
-        renderWorkItem = item
-        // Coalesce rapid slider drags to ~60Hz
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.012, execute: item)
     }
 
     public func renderImmediately() {

@@ -1,10 +1,13 @@
 import Foundation
 import SwiftUI
 import simd
+#if canImport(AppKit)
+import AppKit
+#endif
 
 // MARK: - Serializable Color Helper
 
-public struct RGBColor: Codable, Equatable, Hashable {
+public struct RGBColor: Codable, Equatable, Hashable, Sendable {
     public var r: Float
     public var g: Float
     public var b: Float
@@ -54,7 +57,7 @@ public struct RGBColor: Codable, Equatable, Hashable {
 
 // MARK: - Active Editing Tool
 
-public enum EditorTool: String, CaseIterable, Identifiable {
+public enum EditorTool: String, CaseIterable, Identifiable, Sendable {
     case inspect = "View"
     case spotHeal = "Acne Heal"
     case maskAdd = "Mask +"
@@ -81,7 +84,7 @@ public enum EditorTool: String, CaseIterable, Identifiable {
     }
 }
 
-public enum CompareMode: String, CaseIterable, Identifiable {
+public enum CompareMode: String, CaseIterable, Identifiable, Sendable {
     case edited = "Edited"
     case splitVertical = "Split"
     case beforeOnly = "Before"
@@ -89,7 +92,7 @@ public enum CompareMode: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
 }
 
-public enum BlushStyle: String, CaseIterable, Codable, Identifiable {
+public enum BlushStyle: String, CaseIterable, Codable, Identifiable, Sendable {
     case naturalApple = "Natural Apple"
     case sculptedCheek = "Sculpted"
     case sunKissed = "Sun-Kissed"
@@ -99,7 +102,7 @@ public enum BlushStyle: String, CaseIterable, Codable, Identifiable {
 
 // MARK: - Manual Spot Healing Point
 
-public struct HealSpot: Identifiable, Codable, Equatable {
+public struct HealSpot: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID = UUID()
     /// Normalized texture coordinate [0, 1] (top-left origin)
     public var centerX: Float
@@ -131,7 +134,7 @@ public struct HealSpot: Identifiable, Codable, Equatable {
 
 // MARK: - Skin Mask Settings (Auto Select Kulit Wajah)
 
-public struct SkinMaskSettings: Codable, Equatable {
+public struct SkinMaskSettings: Codable, Equatable, Sendable {
     public var autoDetectEnabled: Bool = true
     public var sensitivity: Float = 0.65       // 0..1 how strongly adaptive skin color is matched
     public var colorTolerance: Float = 0.55    // 0..1 tolerance in YCbCr/Lab space
@@ -147,7 +150,7 @@ public struct SkinMaskSettings: Codable, Equatable {
 
 // MARK: - Skin Smoothing & Repair (Perbaiki Kulit - Frequency Separation)
 
-public struct SkinSmoothingSettings: Codable, Equatable {
+public struct SkinSmoothingSettings: Codable, Equatable, Sendable {
     public var overallSmoothness: Float = 0.45   // Master smoothing amount (0..1)
     public var fineTexture: Float = 0.35         // Small pores / fine grain (0..1)
     public var mediumDefects: Float = 0.50       // Medium unevenness / blotches (0..1)
@@ -163,7 +166,7 @@ public struct SkinSmoothingSettings: Codable, Equatable {
 
 // MARK: - Blemish & Acne Removal (Hilangkan Jerawat)
 
-public struct BlemishRemovalSettings: Codable, Equatable {
+public struct BlemishRemovalSettings: Codable, Equatable, Sendable {
     public var autoAcneRemoval: Float = 0.45     // Automatic acne/pimple detection & healing (0..1)
     public var spotSensitivity: Float = 0.55     // Threshold for distinguishing blemishes vs natural texture (0..1)
     public var acneSize: Float = 0.50            // Target blemish diameter scale (0..1)
@@ -175,7 +178,7 @@ public struct BlemishRemovalSettings: Codable, Equatable {
 
 // MARK: - Makeup Enhancement (Perbaiki Makeup)
 
-public struct MakeupSettings: Codable, Equatable {
+public struct MakeupSettings: Codable, Equatable, Sendable {
     // Lips
     public var lipIntensity: Float = 0.0         // 0..1
     public var lipColor: RGBColor = .lipNaturalRose
@@ -206,7 +209,7 @@ public struct MakeupSettings: Codable, Equatable {
 
 // MARK: - Skin Tone & Color Grading
 
-public struct SkinToneSettings: Codable, Equatable {
+public struct SkinToneSettings: Codable, Equatable, Sendable {
     public var evenSkinTone: Float = 0.35        // Harmonize skin hue variance toward median skin tone (0..1)
     public var warmth: Float = 0.0               // -1..1 (cool to warm)
     public var tint: Float = 0.0                 // -1..1 (green to magenta)
@@ -221,7 +224,7 @@ public struct SkinToneSettings: Codable, Equatable {
 
 // MARK: - Master Retouch Settings
 
-public struct RetouchSettings: Codable, Equatable {
+public struct RetouchSettings: Codable, Equatable, Sendable {
     public var skinMask = SkinMaskSettings()
     public var smoothing = SkinSmoothingSettings()
     public var blemish = BlemishRemovalSettings()
@@ -256,7 +259,7 @@ public struct RetouchSettings: Codable, Equatable {
 
 // MARK: - Retouch Presets (SkinFiner-style)
 
-public struct RetouchPreset: Identifiable, Codable, Equatable {
+public struct RetouchPreset: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID = UUID()
     public var name: String
     public var subtitle: String

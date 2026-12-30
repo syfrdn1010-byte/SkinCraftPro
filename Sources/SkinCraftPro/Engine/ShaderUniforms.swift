@@ -4,7 +4,7 @@ import simd
 /// Byte-aligned uniform structures shared identically with `SkinRetouchShaders.metal`.
 /// Every field uses explicit SIMD/Float32 alignment to guarantee zero mismatch on Apple Silicon arm64.
 
-public struct GPUSkinRetouchUniforms {
+public struct GPUSkinRetouchUniforms: Sendable {
     // Adaptive skin color profile from Vision sampling
     public var meanYCbCr: SIMD4<Float>          // xyz = mean YCbCr, w = hasFace (1.0 or 0.0)
     public var stdYCbCr: SIMD4<Float>           // xyz = std YCbCr, w = unused
@@ -72,7 +72,7 @@ public struct GPUSkinRetouchUniforms {
             }
         }()
         self.splitPosition = splitPosition
-        self.manualSpotCount = Int32(min(manualSpotCount, 128))
+        self.manualSpotCount = Int32(min(manualSpotCount, 120))
 
         self.smoothParams0 = SIMD4<Float>(
             settings.smoothing.overallSmoothness,
@@ -144,7 +144,7 @@ public struct GPUSkinRetouchUniforms {
     }
 }
 
-public struct GPUHealSpot {
+public struct GPUHealSpot: Sendable {
     public var centerAndRadius: SIMD4<Float>    // x=cx, y=cy, z=radius, w=strength
     public var sourceOffset: SIMD4<Float>       // x=ox, y=oy, z=unused, w=unused
 
@@ -154,7 +154,7 @@ public struct GPUHealSpot {
     }
 }
 
-public struct GPUBilateralParams {
+public struct GPUBilateralParams: Sendable {
     public var radius: Int32
     public var spatialSigma: Float
     public var rangeSigma: Float
@@ -168,7 +168,7 @@ public struct GPUBilateralParams {
     }
 }
 
-public struct GPUBrushStrokeParams {
+public struct GPUBrushStrokeParams: Sendable {
     public var center: SIMD2<Float>             // normalized [0..1]
     public var prevCenter: SIMD2<Float>         // normalized [0..1] for continuous stroke interpolation
     public var radius: Float                    // normalized relative to min(width, height)

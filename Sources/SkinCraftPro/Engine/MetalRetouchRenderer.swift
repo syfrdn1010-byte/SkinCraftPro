@@ -31,7 +31,7 @@ public enum MetalRendererError: LocalizedError {
 /// High-performance Metal compute pipeline engineered for Apple Silicon Unified Memory.
 /// Executes multi-pass skin mask computation, automatic/manual acne healing, separable
 /// frequency separation, skin tone grading, and facial makeup compositing at interactive 60fps.
-public final class MetalRetouchRenderer {
+public final class MetalRetouchRenderer: @unchecked Sendable {
     public let device: MTLDevice
     public let commandQueue: MTLCommandQueue
     public let gpuName: String
@@ -120,9 +120,7 @@ public final class MetalRetouchRenderer {
         #endif
         for url in candidateURLs.compactMap({ $0 }) {
             if let source = try? String(contentsOf: url, encoding: .utf8) {
-                let opts = MTLCompileOptions()
-                opts.fastMathEnabled = true
-                return try device.makeLibrary(source: source, options: opts)
+                return try device.makeLibrary(source: source, options: nil)
             }
         }
         throw MetalRendererError.shaderLibraryNotFound
@@ -398,7 +396,7 @@ public final class MetalRetouchRenderer {
             manualSpotCount: settings.blemish.manualSpots.count
         )
 
-        var gpuSpots = settings.blemish.manualSpots.prefix(128).map { GPUHealSpot(from: $0) }
+        var gpuSpots = settings.blemish.manualSpots.prefix(120).map { GPUHealSpot(from: $0) }
         if gpuSpots.isEmpty {
             gpuSpots.append(GPUHealSpot(from: HealSpot(centerX: -1, centerY: -1, radius: 0.001, strength: 0)))
         }

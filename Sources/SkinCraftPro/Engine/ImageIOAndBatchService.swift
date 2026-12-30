@@ -3,7 +3,7 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-public enum ExportFormat: String, CaseIterable, Identifiable {
+public enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
     case jpeg = "JPEG"
     case png = "PNG"
     case tiff = "TIFF (Lossless)"
@@ -30,7 +30,7 @@ public enum ExportFormat: String, CaseIterable, Identifiable {
     }
 }
 
-public struct ExportOptions {
+public struct ExportOptions: Sendable {
     public var format: ExportFormat = .jpeg
     public var jpegQuality: Double = 0.94
     public var filenameSuffix: String = "_retouched"

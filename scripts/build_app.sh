@@ -35,23 +35,29 @@ cp "$EXECUTABLE" "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 
 # Copy SwiftPM resource bundle if generated
+shopt -s nullglob
 for bundle in "$BIN_PATH"/*.bundle; do
   if [[ -d "$bundle" ]]; then
     cp -R "$bundle" "$RESOURCES_DIR/"
   fi
 done
+shopt -u nullglob
 
-# Precompile Metal shader library into default.metallib when Xcode Metal toolchain is available
+# Always include .metal source as runtime fallback, and precompile default.metallib when Xcode metal tool is available
 METAL_SRC="$ROOT_DIR/Sources/SkinCraftPro/Shaders/SkinRetouchShaders.metal"
+cp "$METAL_SRC" "$RESOURCES_DIR/SkinRetouchShaders.metal"
 if xcrun -sdk macosx --find metal >/dev/null 2>&1; then
   echo "==> Precompiling Metal shaders for Apple Silicon GPU..."
   TMP_AIR="$(mktemp -t skincraft_shader).air"
-  xcrun -sdk macosx metal -O2 -c "$METAL_SRC" -o "$TMP_AIR"
-  xcrun -sdk macosx metallib "$TMP_AIR" -o "$RESOURCES_DIR/default.metallib"
+  if xcrun -sdk macosx metal -O2 -c "$METAL_SRC" -o "$TMP_AIR" && \
+     xcrun -sdk macosx metallib "$TMP_AIR" -o "$RESOURCES_DIR/default.metallib"; then
+    echo "==> Metal shaders precompiled into default.metallib"
+  else
+    echo "==> Note: Precompilation skipped; app will compile bundled .metal at runtime."
+  fi
   rm -f "$TMP_AIR"
 else
-  echo "==> Note: 'metal' compiler not found (CLT-only install); bundling .metal source for runtime compilation."
-  cp "$METAL_SRC" "$RESOURCES_DIR/SkinRetouchShaders.metal"
+  echo "==> Note: 'metal' compiler not found (CLT-only install); app will compile bundled .metal at runtime."
 fi
 
 # Ad-hoc sign for local execution on Apple Silicon macOS

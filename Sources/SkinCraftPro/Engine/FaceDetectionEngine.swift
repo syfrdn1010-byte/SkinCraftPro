@@ -2,12 +2,13 @@ import Foundation
 import Vision
 import CoreImage
 import CoreGraphics
+import CoreVideo
 import simd
 
 /// Runs Apple Vision face landmark & person segmentation on Apple Neural Engine,
 /// computes adaptive skin chromaticity from the subject's cheeks & forehead,
 /// and rasterizes smooth multi-channel anatomy & makeup zone masks for Metal shaders.
-public final class FaceDetectionEngine {
+public final class FaceDetectionEngine: @unchecked Sendable {
     private let ciContext: CIContext
 
     public init(ciContext: CIContext = CIContext(options: [.useSoftwareRenderer: false])) {

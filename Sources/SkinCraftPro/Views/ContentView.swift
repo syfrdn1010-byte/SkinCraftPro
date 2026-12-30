@@ -162,7 +162,7 @@ public struct ContentView: View {
                         RoundedRectangle(cornerRadius: 8)
                             .stroke(vm.activeTool == tool ? Color.pink : Color.clear, lineWidth: 1)
                     )
-                    .foregroundStyle(vm.activeTool == tool ? .white : .secondary)
+                    .foregroundStyle(vm.activeTool == tool ? Color.white : Color.secondary)
                 }
                 .buttonStyle(.plain)
                 .help(tool.tooltip)
@@ -185,7 +185,7 @@ public struct ContentView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .fill(vm.settings.skinMask.showMaskOverlay ? Color.pink.opacity(0.25) : Color.clear)
                 )
-                .foregroundStyle(vm.settings.skinMask.showMaskOverlay ? .pink : .secondary)
+                .foregroundStyle(vm.settings.skinMask.showMaskOverlay ? Color.pink : Color.secondary)
             }
             .buttonStyle(.plain)
             .help("Toggle Skin Mask Overlay (M)")
@@ -205,7 +205,7 @@ public struct ContentView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .fill(vm.showFaceLandmarks ? Color.cyan.opacity(0.22) : Color.clear)
                 )
-                .foregroundStyle(vm.showFaceLandmarks ? .cyan : .secondary)
+                .foregroundStyle(vm.showFaceLandmarks ? Color.cyan : Color.secondary)
             }
             .buttonStyle(.plain)
             .help("Show Apple Vision 76-Point Face Landmarks")

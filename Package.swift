@@ -20,10 +20,7 @@ let package = Package(
             name: "SkinCraftPro",
             path: "Sources/SkinCraftPro",
             resources: [
-                .process("Shaders")
-            ],
-            swiftSettings: [
-                .unsafeFlags(["-O"], .when(configuration: .release))
+                .copy("Shaders")
             ],
             linkerSettings: [
                 .linkedFramework("Metal"),

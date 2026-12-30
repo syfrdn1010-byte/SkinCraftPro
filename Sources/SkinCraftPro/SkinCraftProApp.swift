@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 
+@MainActor
 @main
 public struct SkinCraftProApp: App {
     @StateObject private var viewModel = RetouchEditorViewModel()
