@@ -86,7 +86,9 @@ public struct BatchExportSheetView: View {
                         .font(.callout)
                     Spacer()
                     Button("Select Photos…") {
-                        pickInputPhotos()
+                        if let urls = pickInputPhotos() {
+                            selectedInputURLs = urls
+                        }
                     }
                 }
                 .padding(.vertical, 4)
@@ -101,7 +103,9 @@ public struct BatchExportSheetView: View {
                             .truncationMode(.middle)
                         Spacer()
                         Button("Choose Folder…") {
-                            pickOutputFolder()
+                            if let url = pickOutputFolder() {
+                                outputFolderURL = url
+                            }
                         }
                     }
                     Picker("Format", selection: $vm.exportOptions.format) {
@@ -141,25 +145,21 @@ public struct BatchExportSheetView: View {
         .frame(width: 480)
     }
 
-    private func pickInputPhotos() {
+    private func pickInputPhotos() -> [URL]? {
         let panel = NSOpenPanel()
         panel.title = "Select Portraits for Batch Retouch"
         panel.allowedContentTypes = [.jpeg, .png, .tiff, .heic, .rawImage, .image]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        if panel.runModal() == .OK {
-            selectedInputURLs = panel.urls
-        }
+        return panel.runModal() == .OK ? panel.urls : nil
     }
 
-    private func pickOutputFolder() {
+    private func pickOutputFolder() -> URL? {
         let panel = NSOpenPanel()
         panel.title = "Choose Batch Export Folder"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        if panel.runModal() == .OK {
-            outputFolderURL = panel.url
-        }
+        return panel.runModal() == .OK ? panel.url : nil
     }
 }

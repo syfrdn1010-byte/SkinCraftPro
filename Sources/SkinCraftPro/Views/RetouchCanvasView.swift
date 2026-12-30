@@ -2,6 +2,13 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+private final class CanvasGestureState: ObservableObject {
+    var isDraggingStroke: Bool = false
+    var lastNormStrokePoint: CGPoint?
+    var dragStartPan: CGSize = .zero
+    var isDraggingSplit: Bool = false
+}
+
 /// Interactive Metal-backed studio canvas supporting Drag & Drop import,
 /// Pan & Zoom, Before/After Split Dragging, Live Brush Cursor, Manual Spot Healing,
 /// Manual Skin Mask Painting, and Apple Vision Landmark Visualization.
@@ -9,11 +16,8 @@ public struct RetouchCanvasView: View {
     @ObservedObject var vm: RetouchEditorViewModel
 
     @State private var hoverPoint: CGPoint?
-    @State private var isDraggingStroke: Bool = false
-    @State private var lastNormStrokePoint: CGPoint?
-    @State private var dragStartPan: CGSize = .zero
-    @State private var isDraggingSplit: Bool = false
     @State private var isTargetedDrop: Bool = false
+    @StateObject private var gestureState = CanvasGestureState()
 
     public init(vm: RetouchEditorViewModel) {
         self.vm = vm
@@ -70,14 +74,6 @@ public struct RetouchCanvasView: View {
                                 vm.zoomScale = max(0.35, min(6.0, value))
                             }
                     )
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let pt):
-                            hoverPoint = pt
-                        case .ended:
-                            hoverPoint = nil
-                        }
-                    }
 
                     // Live brush cursor circle matching exact GPU radius
                     if let pt = hoverPoint, vm.activeTool != .inspect {
@@ -128,6 +124,14 @@ public struct RetouchCanvasView: View {
                     .allowsHitTesting(false)
                 } else {
                     emptyDropState
+                }
+            }
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case .active(let pt):
+                    hoverPoint = pt
+                case .ended:
+                    hoverPoint = nil
                 }
             }
             .overlay(
@@ -245,9 +249,10 @@ public struct RetouchCanvasView: View {
     }
 
     private func makeCanvasGesture(displayRect: CGRect) -> some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+        let state = gestureState
+        return DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
-                // Local coordinate inside the displayRect ZStack -> convert back to parent container coords
+                // Local coordinate inside the displayRect ZStack -> normalize to [0, 1]
                 let localPt = value.location
                 let norm = CGPoint(
                     x: max(0, min(1, localPt.x / max(1, displayRect.width))),
@@ -255,10 +260,10 @@ public struct RetouchCanvasView: View {
                 )
 
                 // Check if user grabbed the vertical split line in Compare mode
-                if vm.compareMode == .splitVertical && !isDraggingStroke {
+                if vm.compareMode == .splitVertical && !state.isDraggingStroke {
                     let splitX = CGFloat(vm.splitPosition) * displayRect.width
-                    if isDraggingSplit || abs(value.startLocation.x - splitX) < 18 {
-                        isDraggingSplit = true
+                    if state.isDraggingSplit || abs(value.startLocation.x - splitX) < 18 {
+                        state.isDraggingSplit = true
                         vm.splitPosition = Float(norm.x)
                         return
                     }
@@ -266,44 +271,44 @@ public struct RetouchCanvasView: View {
 
                 switch vm.activeTool {
                 case .inspect:
-                    if !isDraggingStroke {
-                        isDraggingStroke = true
-                        dragStartPan = vm.panOffset
+                    if !state.isDraggingStroke {
+                        state.isDraggingStroke = true
+                        state.dragStartPan = vm.panOffset
                     }
                     vm.panOffset = CGSize(
-                        width: dragStartPan.width + value.translation.width,
-                        height: dragStartPan.height + value.translation.height
+                        width: state.dragStartPan.width + value.translation.width,
+                        height: state.dragStartPan.height + value.translation.height
                     )
 
                 case .maskAdd, .maskErase:
-                    if !isDraggingStroke {
-                        isDraggingStroke = true
+                    if !state.isDraggingStroke {
+                        state.isDraggingStroke = true
                         vm.beginStrokeHistoryCheckpoint()
-                        lastNormStrokePoint = norm
+                        state.lastNormStrokePoint = norm
                     }
-                    let prev = lastNormStrokePoint ?? norm
+                    let prev = state.lastNormStrokePoint ?? norm
                     vm.applyManualMaskStroke(from: prev, to: norm, isAdding: vm.activeTool == .maskAdd)
-                    lastNormStrokePoint = norm
+                    state.lastNormStrokePoint = norm
 
                 case .spotHeal:
                     // Add spot on initial click/tap (or spaced drag strokes)
-                    if !isDraggingStroke {
-                        isDraggingStroke = true
+                    if !state.isDraggingStroke {
+                        state.isDraggingStroke = true
                         vm.addManualHealSpot(at: norm)
-                        lastNormStrokePoint = norm
-                    } else if let prev = lastNormStrokePoint {
+                        state.lastNormStrokePoint = norm
+                    } else if let prev = state.lastNormStrokePoint {
                         let dist = hypot(norm.x - prev.x, norm.y - prev.y)
                         if dist > CGFloat(vm.brushRadiusNorm) * 0.85 {
                             vm.addManualHealSpot(at: norm)
-                            lastNormStrokePoint = norm
+                            state.lastNormStrokePoint = norm
                         }
                     }
                 }
             }
             .onEnded { _ in
-                isDraggingStroke = false
-                isDraggingSplit = false
-                lastNormStrokePoint = nil
+                state.isDraggingStroke = false
+                state.isDraggingSplit = false
+                state.lastNormStrokePoint = nil
             }
     }
 
