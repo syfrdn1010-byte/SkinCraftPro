@@ -213,6 +213,41 @@ public final class RetouchEditorViewModel: ObservableObject {
         statusMessage = "AI Beauty (\(chosenStyle.rawValue) • \(Int(chosenStrength * 100))%) diterapkan — Skin Score \(aiDiagnostics.skinQualityScore)/100"
     }
 
+    public func applyQuickAISkinTone(preset: String) {
+        pushUndoSnapshot()
+        settings.skinTone.harmonizationEnabled = true
+        settings.skinTone.colorBalanceEnabled = true
+        switch preset {
+        case "Natural":
+            settings.skinTone.evenSkinTone = 0.36
+            settings.skinTone.brightness = 0.02
+            settings.skinTone.warmth = 0.0
+            settings.skinTone.rosyGlow = 0.10
+            settings.skinTone.tanBronze = 0.0
+        case "Fair Bright":
+            settings.skinTone.evenSkinTone = 0.50
+            settings.skinTone.brightness = 0.14
+            settings.skinTone.warmth = -0.06
+            settings.skinTone.rosyGlow = 0.12
+            settings.skinTone.tanBronze = 0.0
+        case "Rosy Glow":
+            settings.skinTone.evenSkinTone = 0.42
+            settings.skinTone.brightness = 0.06
+            settings.skinTone.warmth = 0.04
+            settings.skinTone.rosyGlow = 0.34
+            settings.skinTone.tanBronze = 0.0
+        case "Golden Tan":
+            settings.skinTone.evenSkinTone = 0.44
+            settings.skinTone.brightness = 0.0
+            settings.skinTone.warmth = 0.18
+            settings.skinTone.rosyGlow = 0.06
+            settings.skinTone.tanBronze = 0.32
+        default:
+            break
+        }
+        statusMessage = "AI Skin Tone preset diterapkan: \(preset)"
+    }
+
     private func regenerateBlushMask() {
         guard let analysis = faceAnalysis,
               let cgImage = originalCGImage,

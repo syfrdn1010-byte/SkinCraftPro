@@ -60,7 +60,7 @@ public struct RetouchCanvasView: View {
                             .allowsHitTesting(false)
                         }
 
-                        // Interactive Split Before/After draggable divider & badges
+                        // Interactive Split Before/After draggable divider
                         if vm.compareMode == .splitVertical {
                             SplitCompareOverlay(
                                 splitPosition: $vm.splitPosition,
@@ -98,9 +98,17 @@ public struct RetouchCanvasView: View {
                             .allowsHitTesting(false)
                     }
 
-                    // Top floating indicator badges
+                    // Top floating indicator badges (pinned to viewport so always visible while zoomed)
                     VStack {
                         HStack {
+                            if vm.compareMode == .splitVertical {
+                                Text("BEFORE")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.70), in: Capsule())
+                            }
                             if vm.isAnalyzingFace {
                                 HStack(spacing: 8) {
                                     ProgressView()
@@ -115,15 +123,23 @@ public struct RetouchCanvasView: View {
                             if vm.settings.skinMask.showMaskOverlay {
                                 Label("Skin Mask Overlay Active", systemImage: "eye.fill")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Color.white)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(Color.pink.opacity(0.85), in: Capsule())
                             }
                             Spacer()
-                            if vm.compareMode == .beforeOnly {
+                            if vm.compareMode == .splitVertical {
+                                Text("AFTER")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.pink.opacity(0.85), in: Capsule())
+                            } else if vm.compareMode == .beforeOnly {
                                 Text("ORIGINAL")
                                     .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.white)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(Color.black.opacity(0.7), in: Capsule())
@@ -143,6 +159,9 @@ public struct RetouchCanvasView: View {
                     emptyDropState
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+            .contentShape(Rectangle())
             .onContinuousHover(coordinateSpace: .local) { phase in
                 switch phase {
                 case .active(let pt):
@@ -161,6 +180,7 @@ public struct RetouchCanvasView: View {
                 handleDrop(providers: providers)
             }
         }
+        .clipped()
     }
 
     // MARK: - Mouse Scroll Wheel Zoom-to-Cursor
@@ -464,25 +484,6 @@ private struct SplitCompareOverlay: View {
         let x = clampedSplit * size.width
 
         ZStack(alignment: .topLeading) {
-            // BEFORE / AFTER badges (passthrough so they never block dragging)
-            HStack {
-                Text("BEFORE")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.black.opacity(0.68), in: Capsule())
-                Spacer()
-                Text("AFTER")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.pink.opacity(0.85), in: Capsule())
-            }
-            .padding(10)
-            .allowsHitTesting(false)
-
             // Full-height interactive draggable divider strip + circular grip handle
             ZStack {
                 // Crisp vertical white divider line

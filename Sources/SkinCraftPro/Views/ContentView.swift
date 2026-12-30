@@ -11,22 +11,29 @@ public struct ContentView: View {
         VStack(spacing: 0) {
             // Top Studio Toolbar
             topToolbar
+                .zIndex(10)
             Divider()
 
             // Main 3-Column Studio Workspace
             HStack(spacing: 0) {
                 leftToolRail
+                    .zIndex(5)
                 Divider()
                 RetouchCanvasView(vm: vm)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .zIndex(0)
                 Divider()
                 InspectorPanelsView(vm: vm)
                     .frame(width: 332)
+                    .zIndex(5)
             }
+            .clipped()
 
             Divider()
             // Bottom Telemetry & Zoom Status Bar
             bottomStatusBar
+                .zIndex(10)
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $vm.showExportSheet) {

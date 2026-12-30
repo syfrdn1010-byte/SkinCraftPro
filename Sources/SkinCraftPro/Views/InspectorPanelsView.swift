@@ -211,6 +211,96 @@ public struct InspectorPanelsView: View {
                 }
             }
 
+            // AI Contour Wajah (Cheekbone, Jawline, Nose Highlight)
+            ToggleableSectionBox(
+                title: "AI Contour Wajah",
+                isOn: $vm.settings.makeup.sculptEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    let m = vm.settings.makeup
+                    if enabled && m.contourIntensity < 0.01 && m.highlightIntensity < 0.01 {
+                        vm.settings.makeup.contourIntensity = 0.26
+                        vm.settings.makeup.highlightIntensity = 0.28
+                    }
+                }
+            ) {
+                VStack(spacing: 10) {
+                    StudioSlider(title: "Contour Pipi & Rahang", value: $vm.settings.makeup.contourIntensity, defaultValue: 0.26, accent: Color.orange, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Highlight Hidung & Pipi", value: $vm.settings.makeup.highlightIntensity, defaultValue: 0.28, accent: Color.yellow, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Teeth Whitening (Gigi)", value: $vm.settings.makeup.teethWhitening, defaultValue: 0.20, accent: Color.cyan, onStart: vm.pushUndoSnapshot)
+                }
+            }
+
+            // AI Blush On (Perona Pipi Otomatis Mengikuti Tulang Pipi)
+            ToggleableSectionBox(
+                title: "AI Blush On",
+                isOn: $vm.settings.makeup.blushEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    if enabled && vm.settings.makeup.blushIntensity < 0.01 {
+                        vm.settings.makeup.blushIntensity = 0.28
+                    }
+                }
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("Blush Style", selection: $vm.settings.makeup.blushStyle) {
+                        ForEach(BlushStyle.allCases) { style in
+                            Text(style.rawValue).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    StudioSlider(title: "Blush On Intensity", value: $vm.settings.makeup.blushIntensity, defaultValue: 0.28, accent: Color.pink, onStart: vm.pushUndoSnapshot)
+                    SwatchPickerRow(
+                        label: "Warna Blush",
+                        swatches: [.blushSoftRose, .blushWarmPeach, .blushTerracotta],
+                        selected: $vm.settings.makeup.blushColor
+                    )
+                }
+            }
+
+            // AI Skin Tone (Ratakan & Percantik Warna Kulit)
+            ToggleableSectionBox(
+                title: "AI Skin Tone",
+                isOn: Binding(
+                    get: { vm.settings.skinTone.harmonizationEnabled || vm.settings.skinTone.colorBalanceEnabled },
+                    set: { enabled in
+                        vm.settings.skinTone.harmonizationEnabled = enabled
+                        vm.settings.skinTone.colorBalanceEnabled = enabled
+                    }
+                ),
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    if enabled && vm.settings.skinTone.evenSkinTone < 0.01 {
+                        vm.settings.skinTone.evenSkinTone = 0.38
+                    }
+                }
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                        ForEach(["Natural", "Fair Bright", "Rosy Glow", "Golden Tan"], id: \.self) { toneName in
+                            Button {
+                                vm.applyQuickAISkinTone(preset: toneName)
+                            } label: {
+                                Text(toneName)
+                                    .font(.caption2.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5)
+                                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.07)))
+                                    .foregroundStyle(Color.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    StudioSlider(title: "Even Skin Tone", value: $vm.settings.skinTone.evenSkinTone, defaultValue: 0.38, accent: Color.orange, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Skin Brightness", value: $vm.settings.skinTone.brightness, range: -1...1, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Warmth (Cool ↔ Warm)", value: $vm.settings.skinTone.warmth, range: -1...1, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Rosy Glow", value: $vm.settings.skinTone.rosyGlow, defaultValue: 0.0, accent: Color.pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Golden Tan / Bronze", value: $vm.settings.skinTone.tanBronze, defaultValue: 0.0, accent: Color.brown, onStart: vm.pushUndoSnapshot)
+                }
+            }
+
             // AI Studio 3D Relight & Glass Skin Radiance
             ToggleableSectionBox(
                 title: "AI Studio Relight & Glow",
