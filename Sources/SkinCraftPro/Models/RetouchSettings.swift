@@ -132,14 +132,24 @@ public struct HealSpot: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public enum SkinSelectionScope: String, CaseIterable, Codable, Identifiable, Sendable {
+    case faceOnly = "Face Only"
+    case faceAndNeck = "Face + Neck"
+    case faceAndBody = "Face + Body"
+
+    public var id: String { rawValue }
+}
+
 // MARK: - Skin Mask Settings (Auto Select Kulit Wajah)
 
 public struct SkinMaskSettings: Codable, Equatable, Sendable {
     public var autoDetectEnabled: Bool = true
-    public var sensitivity: Float = 0.65       // 0..1 how strongly adaptive skin color is matched
-    public var colorTolerance: Float = 0.55    // 0..1 tolerance in YCbCr/Lab space
-    public var feather: Float = 0.40           // 0..1 edge softness
-    public var includeNeckAndBody: Bool = true // extend beyond face bounding box via person segmentation
+    public var selectionScope: SkinSelectionScope = .faceAndNeck
+    public var excludeHairAndClothing: Bool = true
+    public var edgeBarrierStrength: Float = 0.72  // 0..1 how strictly mask stops at collars, hair & cloth edges
+    public var sensitivity: Float = 0.58          // 0..1 how strongly adaptive skin color is matched
+    public var colorTolerance: Float = 0.45       // 0..1 tolerance in YCbCr space
+    public var feather: Float = 0.35              // 0..1 edge softness
     public var excludeEyesAndBrows: Bool = true
     public var excludeLips: Bool = true
     public var showMaskOverlay: Bool = false

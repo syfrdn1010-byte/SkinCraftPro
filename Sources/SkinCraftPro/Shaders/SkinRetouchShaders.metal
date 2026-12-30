@@ -7,9 +7,12 @@ struct GPUSkinRetouchUniforms {
     float4 meanYCbCr;                   // xyz = adaptive mean YCbCr, w = hasFace
     float4 stdYCbCr;                    // xyz = adaptive std YCbCr
     float4 meanSkinRGB;                 // xyz = mean skin RGB
+    float4 clothingYCbCr;               // xyz = sampled clothing YCbCr, w = hasClothingSample
+    float4 hairYCbCr;                   // xyz = sampled hair YCbCr, w = hasHairSample
 
     float4 maskParams0;                 // x=autoEnabled, y=sensitivity, z=colorTolerance, w=feather
-    float4 maskParams1;                 // x=includeNeck, y=excludeEyes, z=excludeLips, w=showOverlay
+    float4 maskParams1;                 // x=selectionScope(0/1/2), y=excludeEyes, z=excludeLips, w=showOverlay
+    float4 maskParams2;                 // x=excludeHairAndClothing, y=edgeBarrierStrength
     float  maskOverlayOpacity;
     int    compareMode;                 // 0=edited, 1=split, 2=before
     float  splitPosition;
@@ -62,6 +65,11 @@ inline float3 rgbToYCbCr(float3 c) {
     float cb =  0.5f - 0.168736f * c.r - 0.331264f * c.g + 0.500000f * c.b;
     float cr =  0.5f + 0.500000f * c.r - 0.418688f * c.g - 0.081312f * c.b;
     return float3(y, cb, cr);
+}
+
+inline float weightedChromaDist(float3 a, float3 b) {
+    float3 d = a - b;
+    return sqrt(d.x * d.x * 0.25f + d.y * d.y * 2.2f + d.z * d.z * 2.4f);
 }
 
 inline float luma709(float3 c) {
@@ -122,16 +130,16 @@ kernel void paintManualMask(
     manualMask.write(float4(updated, updated, updated, 1.0f), gid);
 }
 
-// MARK: - Pass 1: Auto Select Kulit Wajah (Adaptive Skin Mask Kernel)
+// MARK: - Pass 1: Human-Only Auto Select Kulit (Anti-Clothing, Anti-Hair & Collar-Stopped)
 
 kernel void computeSkinMask(
-    texture2d<float, access::sample> sourceTex      [[texture(0)]],
-    texture2d<float, access::sample> anatomyMaskTex [[texture(1)]],
-    texture2d<float, access::sample> personMaskTex  [[texture(2)]],
-    texture2d<float, access::sample> manualMaskTex  [[texture(3)]],
-    texture2d<float, access::write>  skinMaskOut    [[texture(4)]],
-    constant GPUSkinRetouchUniforms& u              [[buffer(0)]],
-    uint2 gid                                       [[thread_position_in_grid]]
+    texture2d<float, access::sample> sourceTex       [[texture(0)]],
+    texture2d<float, access::sample> anatomyMaskTex  [[texture(1)]],
+    texture2d<float, access::sample> semanticSkinTex [[texture(2)]],
+    texture2d<float, access::sample> manualMaskTex   [[texture(3)]],
+    texture2d<float, access::write>  skinMaskOut     [[texture(4)]],
+    constant GPUSkinRetouchUniforms& u               [[buffer(0)]],
+    uint2 gid                                        [[thread_position_in_grid]]
 ) {
     uint w = skinMaskOut.get_width();
     uint h = skinMaskOut.get_height();
@@ -141,9 +149,9 @@ kernel void computeSkinMask(
     float2 uv = (float2(gid) + 0.5f) / float2(w, h);
 
     float3 rgb = sourceTex.sample(linSampler, uv).rgb;
-    float4 anatomy = anatomyMaskTex.sample(linSampler, uv); // R=face, G=lips, B=eyes+brows, A=teeth
-    float person   = personMaskTex.sample(linSampler, uv).r;
-    float manual   = manualMaskTex.sample(linSampler, uv).r; // 0.5=neutral, >0.5 add, <0.5 erase
+    float4 anatomy  = anatomyMaskTex.sample(linSampler, uv);  // R=faceOval, G=lips, B=eyes+brows, A=teeth
+    float4 semantic = semanticSkinTex.sample(linSampler, uv); // R=strictFace, G=face+neck(collar-stop), B=face+body, A=person
+    float  manual   = manualMaskTex.sample(linSampler, uv).r; // 0.5=neutral, >0.5 add, <0.5 erase
 
     float mask = 0.0f;
 
@@ -151,35 +159,74 @@ kernel void computeSkinMask(
         float3 ycbcr = rgbToYCbCr(rgb);
 
         // Adaptive Mahalanobis-like distance to sampled subject cheek/forehead skin color
-        float tol = mix(0.65f, 1.85f, u.maskParams0.z);
-        float3 stdV = max(u.stdYCbCr.xyz * tol, float3(0.06f, 0.025f, 0.028f));
+        float tol = mix(0.60f, 1.65f, u.maskParams0.z);
+        float3 stdV = max(u.stdYCbCr.xyz * tol, float3(0.055f, 0.020f, 0.022f));
         float3 diff = (ycbcr - u.meanYCbCr.xyz) / stdV;
-        // Weight chroma (Cb, Cr) stronger than luminance (Y) so shadows & highlights on face stay selected
-        float distAdaptive = sqrt(diff.x * diff.x * 0.32f + diff.y * diff.y * 1.15f + diff.z * diff.z * 1.25f);
+        float distAdaptive = sqrt(diff.x * diff.x * 0.30f + diff.y * diff.y * 1.25f + diff.z * diff.z * 1.35f);
 
-        float featherWidth = mix(0.28f, 1.05f, u.maskParams0.w);
-        float sensitivityThresh = mix(1.05f, 2.35f, u.maskParams0.y);
+        float featherWidth = mix(0.24f, 0.95f, u.maskParams0.w);
+        float sensitivityThresh = mix(0.95f, 2.15f, u.maskParams0.y);
         float colorProb = 1.0f - smoothstep(sensitivityThresh - featherWidth * 0.45f,
                                             sensitivityThresh + featherWidth * 0.75f,
                                             distAdaptive);
 
-        // Universal skin chroma guardrail (rejects saturated blues, greens, pure hair blacks)
-        float universalCb = smoothstep(0.25f, 0.33f, ycbcr.y) * (1.0f - smoothstep(0.51f, 0.58f, ycbcr.y));
-        float universalCr = smoothstep(0.49f, 0.53f, ycbcr.z) * (1.0f - smoothstep(0.71f, 0.79f, ycbcr.z));
-        float universalY  = smoothstep(0.06f, 0.14f, ycbcr.x);
+        // Strict human skin chroma guardrail
+        float universalCb = smoothstep(0.26f, 0.33f, ycbcr.y) * (1.0f - smoothstep(0.51f, 0.57f, ycbcr.y));
+        float universalCr = smoothstep(0.495f, 0.535f, ycbcr.z) * (1.0f - smoothstep(0.71f, 0.78f, ycbcr.z));
+        float universalY  = smoothstep(0.07f, 0.14f, ycbcr.x);
         float universalSkin = universalCb * universalCr * universalY;
 
-        float skinColorScore = colorProb * mix(0.55f, 1.0f, universalSkin);
+        float skinColorScore = colorProb * mix(0.40f, 1.0f, universalSkin);
+
+        // Active Anti-Clothing & Anti-Hair rejection (rejects skin-like shirts, hijabs, and hair!)
+        float antiClothGuard = 1.0f;
+        bool guardEnabled = u.maskParams2.x > 0.5f;
+        float barrier = u.maskParams2.y;
+
+        if (guardEnabled) {
+            float dSkin = weightedChromaDist(ycbcr, u.meanYCbCr.xyz);
+
+            if (u.clothingYCbCr.w > 0.5f) {
+                float dCloth = weightedChromaDist(ycbcr, u.clothingYCbCr.xyz);
+                // If pixel is closer to sampled torso clothing color than to cheek skin, suppress it
+                float ratioCloth = dCloth / max(dSkin, 0.001f);
+                float clothGate = smoothstep(mix(0.62f, 0.96f, barrier), mix(0.95f, 1.28f, barrier), ratioCloth);
+                // Keep core inner face protected from accidental rejection if shirt is near-identical to skin
+                float faceCoreProtection = smoothstep(0.55f, 0.92f, anatomy.r * semantic.r);
+                antiClothGuard *= mix(clothGate, 1.0f, faceCoreProtection * 0.85f);
+            }
+
+            if (u.hairYCbCr.w > 0.5f) {
+                float dHair = weightedChromaDist(ycbcr, u.hairYCbCr.xyz);
+                float ratioHair = dHair / max(dSkin, 0.001f);
+                float hairGate = smoothstep(mix(0.58f, 0.88f, barrier), mix(0.92f, 1.22f, barrier), ratioHair);
+                antiClothGuard *= hairGate;
+            }
+        }
 
         bool hasFace = u.meanYCbCr.w > 0.5f;
-        if (hasFace) {
-            // Inside face oval: trust face geometry + color score (keeps shadowed/red acne areas included!)
-            float faceRegion = anatomy.r;
-            float insideFace = faceRegion * mix(0.40f, 1.0f, smoothstep(0.10f, 0.55f, skinColorScore));
+        float personMask = semantic.a;
 
-            // Neck, shoulders & arms via Apple Vision person segmentation + strict skin chroma match
-            float bodySkin = (u.maskParams1.x > 0.5f) ? (person * skinColorScore * 0.92f) : 0.0f;
-            mask = max(insideFace, bodySkin);
+        if (hasFace) {
+            // Select anatomical human-skin scope:
+            // 0 = Face Only (semantic.r), 1 = Face + Neck collar-stopped (semantic.g), 2 = Face + Body pose-guided (semantic.b)
+            float scope = u.maskParams1.x;
+            float humanRegion = (scope < 0.5f) ? semantic.r : ((scope < 1.5f) ? semantic.g : semantic.b);
+
+            // Sharpen geodesic collar/edge barrier according to user's Edge Barrier slider
+            float barrierLow = mix(0.06f, 0.34f, barrier);
+            float barrierHigh = min(0.96f, barrierLow + mix(0.45f, 0.24f, barrier));
+            float tightenedRegion = smoothstep(barrierLow, barrierHigh, humanRegion);
+
+            // Inside core face: allow slightly broader color match (preserves acne/redness & facial shadows inside face oval)
+            float faceWeight = smoothstep(0.15f, 0.75f, semantic.r);
+            float faceColorPass = mix(0.32f, 1.0f, smoothstep(0.08f, 0.52f, skinColorScore));
+            // Outside face (neck / exposed arms): require strict skin match & strict anti-clothing guard
+            float nonFaceColorPass = smoothstep(0.18f, 0.68f, skinColorScore);
+            float colorPass = mix(nonFaceColorPass, faceColorPass, faceWeight);
+
+            // Strict human-only product: ZERO pixels outside humanRegion or personMask can ever be selected!
+            mask = tightenedRegion * smoothstep(0.15f, 0.55f, personMask) * colorPass * antiClothGuard;
 
             // Auto exclude eyes, eyebrows & lips for crisp detail retention
             if (u.maskParams1.y > 0.5f) {
@@ -189,8 +236,8 @@ kernel void computeSkinMask(
                 mask *= (1.0f - max(anatomy.g, anatomy.a));
             }
         } else {
-            // Fallback when no face detected: pure person + skin color detection
-            mask = skinColorScore * max(person, 0.35f);
+            // Fallback when no face is detected: strictly stay inside Apple Vision person silhouette (zero background!)
+            mask = smoothstep(0.35f, 0.75f, personMask) * skinColorScore * antiClothGuard;
         }
     }
 

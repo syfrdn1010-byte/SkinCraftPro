@@ -9,10 +9,13 @@ public struct GPUSkinRetouchUniforms: Sendable {
     public var meanYCbCr: SIMD4<Float>          // xyz = mean YCbCr, w = hasFace (1.0 or 0.0)
     public var stdYCbCr: SIMD4<Float>           // xyz = std YCbCr, w = unused
     public var meanSkinRGB: SIMD4<Float>        // xyz = mean RGB, w = unused
+    public var clothingYCbCr: SIMD4<Float>      // xyz = sampled clothing YCbCr, w = hasClothingSample
+    public var hairYCbCr: SIMD4<Float>          // xyz = sampled hair YCbCr, w = hasHairSample
 
     // Skin mask parameters
     public var maskParams0: SIMD4<Float>        // x=autoEnabled, y=sensitivity, z=colorTolerance, w=feather
-    public var maskParams1: SIMD4<Float>        // x=includeNeck, y=excludeEyes, z=excludeLips, w=showOverlay
+    public var maskParams1: SIMD4<Float>        // x=selectionScope (0=face,1=face+neck,2=face+body), y=excludeEyes, z=excludeLips, w=showOverlay
+    public var maskParams2: SIMD4<Float>        // x=excludeHairAndClothing, y=edgeBarrierStrength, z=unused, w=unused
     public var maskOverlayOpacity: Float
     public var compareMode: Int32               // 0=edited, 1=split, 2=before
     public var splitPosition: Float             // 0..1
@@ -32,7 +35,7 @@ public struct GPUSkinRetouchUniforms: Sendable {
     public var toneParams1: SIMD4<Float>        // x=tanBronze, y=unused, z=unused, w=unused
 
     // Makeup parameters
-    public var lipColorAndIntensity: SIMD4<Float>       // rgb = lipColor, w = lipIntensity
+    public var lipColorAndIntensity: SIMD4<Float>       // rgb = lipColor, w = intensity
     public var lipFinish: SIMD4<Float>                  // x = lipGloss, y = lipSmoothing, z = teethWhitening, w = unused
     public var blushColorAndIntensity: SIMD4<Float>     // rgb = blushColor, w = blushIntensity
     public var eyeshadowColorAndIntensity: SIMD4<Float> // rgb = eyeshadowColor, w = eyeshadowIntensity
@@ -50,6 +53,18 @@ public struct GPUSkinRetouchUniforms: Sendable {
         self.meanYCbCr = SIMD4<Float>(skinProfile.meanYCbCr.x, skinProfile.meanYCbCr.y, skinProfile.meanYCbCr.z, hasFace ? 1.0 : 0.0)
         self.stdYCbCr = SIMD4<Float>(skinProfile.stdYCbCr.x, skinProfile.stdYCbCr.y, skinProfile.stdYCbCr.z, 0.0)
         self.meanSkinRGB = SIMD4<Float>(skinProfile.meanRGB.x, skinProfile.meanRGB.y, skinProfile.meanRGB.z, 0.0)
+        self.clothingYCbCr = SIMD4<Float>(
+            skinProfile.clothingYCbCr.x,
+            skinProfile.clothingYCbCr.y,
+            skinProfile.clothingYCbCr.z,
+            skinProfile.hasClothingSample ? 1.0 : 0.0
+        )
+        self.hairYCbCr = SIMD4<Float>(
+            skinProfile.hairYCbCr.x,
+            skinProfile.hairYCbCr.y,
+            skinProfile.hairYCbCr.z,
+            skinProfile.hasHairSample ? 1.0 : 0.0
+        )
 
         self.maskParams0 = SIMD4<Float>(
             settings.skinMask.autoDetectEnabled ? 1.0 : 0.0,
@@ -57,11 +72,24 @@ public struct GPUSkinRetouchUniforms: Sendable {
             settings.skinMask.colorTolerance,
             settings.skinMask.feather
         )
+        let scopeCode: Float = {
+            switch settings.skinMask.selectionScope {
+            case .faceOnly: return 0.0
+            case .faceAndNeck: return 1.0
+            case .faceAndBody: return 2.0
+            }
+        }()
         self.maskParams1 = SIMD4<Float>(
-            settings.skinMask.includeNeckAndBody ? 1.0 : 0.0,
+            scopeCode,
             settings.skinMask.excludeEyesAndBrows ? 1.0 : 0.0,
             settings.skinMask.excludeLips ? 1.0 : 0.0,
             settings.skinMask.showMaskOverlay ? 1.0 : 0.0
+        )
+        self.maskParams2 = SIMD4<Float>(
+            settings.skinMask.excludeHairAndClothing ? 1.0 : 0.0,
+            settings.skinMask.edgeBarrierStrength,
+            0.0,
+            0.0
         )
         self.maskOverlayOpacity = settings.skinMask.overlayOpacity
         self.compareMode = {

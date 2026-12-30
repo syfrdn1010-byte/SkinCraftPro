@@ -174,10 +174,12 @@ public final class RetouchEditorViewModel: ObservableObject {
 
                 let faceCount = analysis.faces.count
                 let ms = String(format: "%.0f", analysis.analysisTimeMs)
+                let clothNote = analysis.skinProfile.hasClothingSample ? " + Anti-Clothing" : ""
+                let poseNote = analysis.hasBodyPose ? " + Body Pose" : ""
                 if faceCount > 0 {
-                    statusMessage = "Auto-detected \(faceCount) face\(faceCount > 1 ? "s" : "") & skin mask in \(ms) ms (Apple Neural Engine)"
+                    statusMessage = "Detected \(faceCount) face\(faceCount > 1 ? "s" : "")\(poseNote)\(clothNote) in \(ms) ms (Apple Neural Engine)"
                 } else {
-                    statusMessage = "No frontal face detected — using adaptive skin color segmentation (\(ms) ms)"
+                    statusMessage = "No frontal face detected — using person-silhouette skin isolation (\(ms) ms)"
                 }
                 renderImmediately()
             } catch {
@@ -288,10 +290,10 @@ public final class RetouchEditorViewModel: ObservableObject {
     public func applyPreset(_ preset: RetouchPreset) {
         pushUndoSnapshot()
         let existingSpots = settings.blemish.manualSpots
-        let existingOverlay = settings.skinMask.showMaskOverlay
+        let existingMask = settings.skinMask
         var next = preset.settings
         next.blemish.manualSpots = existingSpots
-        next.skinMask.showMaskOverlay = existingOverlay
+        next.skinMask = existingMask
         self.settings = next
         self.activePresetID = preset.id
         statusMessage = "Applied preset: \(preset.name)"

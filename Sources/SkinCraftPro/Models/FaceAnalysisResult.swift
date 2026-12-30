@@ -78,35 +78,64 @@ public struct DetectedFaceGeometry: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Adaptive skin chromaticity statistics sampled directly from the detected face's cheeks & forehead.
-/// Enables accurate auto-skin selection across all Fitzpatrick skin types (I–VI) and lighting conditions.
+/// Adaptive skin chromaticity statistics sampled directly from the detected face's cheeks & forehead,
+/// plus sampled clothing/torso and hair chromaticities for active non-skin rejection.
 public struct AdaptiveSkinProfile: Equatable, Sendable {
     /// Mean skin color in normalized YCbCr [0..1]
     public var meanYCbCr: SIMD3<Float>
     /// Standard deviation in YCbCr [0..1]
     public var stdYCbCr: SIMD3<Float>
-    /// Mean skin color in linear/sRGB [0..1] for Even Skin Tone target harmonization
+    /// Mean skin color in sRGB [0..1] for Even Skin Tone target harmonization
     public var meanRGB: SIMD3<Float>
+    /// Sampled clothing/torso color in YCbCr [0..1] for active anti-clothing rejection
+    public var clothingYCbCr: SIMD3<Float>
+    public var hasClothingSample: Bool
+    /// Sampled hair/headscarf color above forehead in YCbCr [0..1] for active anti-hair rejection
+    public var hairYCbCr: SIMD3<Float>
+    public var hasHairSample: Bool
+
+    public init(
+        meanYCbCr: SIMD3<Float>,
+        stdYCbCr: SIMD3<Float>,
+        meanRGB: SIMD3<Float>,
+        clothingYCbCr: SIMD3<Float> = SIMD3<Float>(0, 0.5, 0.5),
+        hasClothingSample: Bool = false,
+        hairYCbCr: SIMD3<Float> = SIMD3<Float>(0.1, 0.5, 0.5),
+        hasHairSample: Bool = false
+    ) {
+        self.meanYCbCr = meanYCbCr
+        self.stdYCbCr = stdYCbCr
+        self.meanRGB = meanRGB
+        self.clothingYCbCr = clothingYCbCr
+        self.hasClothingSample = hasClothingSample
+        self.hairYCbCr = hairYCbCr
+        self.hasHairSample = hasHairSample
+    }
 
     public static let universalFallback = AdaptiveSkinProfile(
         meanYCbCr: SIMD3<Float>(0.58, 0.41, 0.61),
-        stdYCbCr: SIMD3<Float>(0.24, 0.085, 0.095),
+        stdYCbCr: SIMD3<Float>(0.22, 0.068, 0.075),
         meanRGB: SIMD3<Float>(0.74, 0.56, 0.47)
     )
 }
 
-/// Output of Apple Vision Neural Engine face & person analysis.
+/// Output of Apple Vision Neural Engine face, body pose & person analysis.
 public struct FaceAnalysisResult: @unchecked Sendable {
     public var faces: [DetectedFaceGeometry]
     public var skinProfile: AdaptiveSkinProfile
-    /// RGBA8 image: R = face skin region, G = outer lips (minus inner mouth), B = eyes+brows exclusion, A = inner teeth/mouth
+    /// RGBA8 image: R = strict face skin oval, G = outer lips (minus inner mouth), B = eyes+brows exclusion, A = inner teeth/mouth
     public var anatomyMaskImage: CGImage?
     /// RGBA8 image: R = cheek blush zone, G = eyeshadow+eyeliner zone, B = under-eye zone, A = contour(<0.5)/highlight(>0.5)
     public var makeupZoneMaskImage: CGImage?
-    /// Grayscale person segmentation mask from Apple Vision (for seamless neck/shoulder skin extension)
-    public var personMaskImage: CGImage?
+    /// RGBA8 semantic human skin mask (non-premultiplied):
+    /// R = strict face-only skin probability (hair/bg rejected),
+    /// G = geodesic collar-stopped face + neck skin mask (blocks clothing),
+    /// B = pose-guided exposed body skin mask (neck/shoulders/arms minus clothing),
+    /// A = raw Vision person silhouette
+    public var semanticSkinMaskImage: CGImage?
     /// Additional eye mask specifically separating iris/sclera (R=eye interior, G=eyebrows, B=eyeliner strip, A=unused)
     public var eyeDetailMaskImage: CGImage?
+    public var hasBodyPose: Bool
     public var analysisTimeMs: Double
 
     public var hasFaces: Bool { !faces.isEmpty }

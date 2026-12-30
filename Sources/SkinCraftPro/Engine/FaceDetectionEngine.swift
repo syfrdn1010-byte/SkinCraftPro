@@ -5,9 +5,21 @@ import CoreGraphics
 import CoreVideo
 import simd
 
-/// Runs Apple Vision face landmark & person segmentation on Apple Neural Engine,
-/// computes adaptive skin chromaticity from the subject's cheeks & forehead,
-/// and rasterizes smooth multi-channel anatomy & makeup zone masks for Metal shaders.
+/// Normalized top-left human upper-body pose landmarks from Apple Vision Neural Engine.
+private struct DetectedBodyPose: Sendable {
+    var neck: CGPoint?
+    var leftShoulder: CGPoint?
+    var rightShoulder: CGPoint?
+    var leftElbow: CGPoint?
+    var rightElbow: CGPoint?
+    var leftWrist: CGPoint?
+    var rightWrist: CGPoint?
+    var root: CGPoint?
+}
+
+/// Runs Apple Vision face landmarks, human body pose, and person segmentation on Apple Neural Engine,
+/// samples facial skin + clothing + hair chromaticities, and computes geodesic collar-stopped
+/// human-skin masks that strictly exclude clothing, hair, and skin-colored backgrounds.
 public final class FaceDetectionEngine: @unchecked Sendable {
     private let ciContext: CIContext
 
@@ -15,11 +27,12 @@ public final class FaceDetectionEngine: @unchecked Sendable {
         self.ciContext = ciContext
     }
 
-    /// Full analysis pipeline: Face landmarks + Person segmentation + Adaptive skin sampling + Mask generation.
+    /// Full analysis pipeline:
+    /// Face landmarks + Body pose + Person segmentation + Multi-region sampling + Geodesic anti-clothing mask.
     public func analyze(image: CGImage, blushStyle: BlushStyle = .naturalApple) async throws -> FaceAnalysisResult {
         let startTime = CFAbsoluteTimeGetCurrent()
 
-        let (faces, personMask) = try await Task.detached(priority: .userInitiated) { [ciContext] () -> ([DetectedFaceGeometry], CGImage?) in
+        let (faces, bodyPoses, personMask) = try await Task.detached(priority: .userInitiated) { [ciContext] () -> ([DetectedFaceGeometry], [DetectedBodyPose], CGImage?) in
             let handler = VNImageRequestHandler(cgImage: image, options: [:])
 
             let faceRequest = VNDetectFaceLandmarksRequest()
@@ -30,11 +43,19 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             personRequest.qualityLevel = .accurate
             personRequest.outputPixelFormat = kCVPixelFormatType_OneComponent8
 
+            let bodyPoseRequest = VNDetectHumanBodyPoseRequest()
+
+            // Run Vision requests (body pose is best-effort for tight close-up portraits)
             try handler.perform([faceRequest, personRequest])
+            try? handler.perform([bodyPoseRequest])
 
             let observations = faceRequest.results ?? []
             let detectedFaces: [DetectedFaceGeometry] = observations.map { obs in
                 Self.extractGeometry(from: obs)
+            }
+
+            let poses: [DetectedBodyPose] = (bodyPoseRequest.results ?? []).map { obs in
+                Self.extractBodyPose(from: obs)
             }
 
             var personCG: CGImage?
@@ -46,11 +67,25 @@ public final class FaceDetectionEngine: @unchecked Sendable {
                 personCG = ciContext.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: image.width, height: image.height))
             }
 
-            return (detectedFaces, personCG)
+            return (detectedFaces, poses, personCG)
         }.value
 
-        let skinProfile = sampleAdaptiveSkinProfile(from: image, faces: faces)
         let maskSize = computeMaskResolution(for: image)
+        let workGrid = prepareWorkingGrid(image: image, personMask: personMask, maxSide: 448)
+
+        let skinProfile = sampleSkinHairAndClothingProfile(
+            grid: workGrid,
+            faces: faces,
+            bodyPoses: bodyPoses
+        )
+
+        let semanticSkinMask = buildSemanticHumanSkinMask(
+            grid: workGrid,
+            faces: faces,
+            bodyPoses: bodyPoses,
+            profile: skinProfile,
+            outputSize: maskSize
+        )
 
         let anatomyMask = renderAnatomyMask(faces: faces, size: maskSize)
         let makeupMask = renderMakeupZoneMask(faces: faces, size: maskSize, blushStyle: blushStyle)
@@ -63,8 +98,9 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             skinProfile: skinProfile,
             anatomyMaskImage: anatomyMask,
             makeupZoneMaskImage: makeupMask,
-            personMaskImage: personMask,
+            semanticSkinMaskImage: semanticSkinMask,
             eyeDetailMaskImage: eyeDetailMask,
+            hasBodyPose: !bodyPoses.isEmpty,
             analysisTimeMs: elapsedMs
         )
     }
@@ -88,7 +124,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
 
     private static func extractGeometry(from obs: VNFaceObservation) -> DetectedFaceGeometry {
         let box = obs.boundingBox
-        // Convert Vision bottom-left box to top-left normalized box
         let topLeftBox = CGRect(
             x: box.origin.x,
             y: 1.0 - box.origin.y - box.size.height,
@@ -127,36 +162,146 @@ public final class FaceDetectionEngine: @unchecked Sendable {
         )
     }
 
-    // MARK: - Adaptive Skin Chromaticity Sampling (Cheeks & Forehead)
+    private static func extractBodyPose(from obs: VNHumanBodyPoseObservation) -> DetectedBodyPose {
+        func joint(_ name: VNHumanBodyPoseObservation.JointName) -> CGPoint? {
+            guard let pt = try? obs.recognizedPoint(name), pt.confidence > 0.25 else { return nil }
+            return CGPoint(x: pt.location.x, y: 1.0 - pt.location.y)
+        }
+        return DetectedBodyPose(
+            neck: joint(.neck),
+            leftShoulder: joint(.leftShoulder),
+            rightShoulder: joint(.rightShoulder),
+            leftElbow: joint(.leftElbow),
+            rightElbow: joint(.rightElbow),
+            leftWrist: joint(.leftWrist),
+            rightWrist: joint(.rightWrist),
+            root: joint(.root)
+        )
+    }
 
-    private func sampleAdaptiveSkinProfile(from image: CGImage, faces: [DetectedFaceGeometry]) -> AdaptiveSkinProfile {
-        guard !faces.isEmpty else { return .universalFallback }
+    // MARK: - Downscaled Working Grid (RGB + Person Mask + Sobel Edge Map)
 
-        // Downscale to <= 512px for rapid CPU pixel sampling
-        let maxSide = 512
+    private struct WorkingGrid {
+        let width: Int
+        let height: Int
+        let rgba: [UInt8]
+        let person: [Float]
+        let edge: [Float]
+
+        func rgbAt(_ x: Int, _ y: Int) -> SIMD3<Float> {
+            let idx = (y * width + x) * 4
+            return SIMD3<Float>(
+                Float(rgba[idx]) / 255.0,
+                Float(rgba[idx + 1]) / 255.0,
+                Float(rgba[idx + 2]) / 255.0
+            )
+        }
+
+        func ycbcrAt(_ x: Int, _ y: Int) -> SIMD3<Float> {
+            Self.rgbToYCbCr(rgbAt(x, y))
+        }
+
+        static func rgbToYCbCr(_ c: SIMD3<Float>) -> SIMD3<Float> {
+            let y  = 0.299 * c.x + 0.587 * c.y + 0.114 * c.z
+            let cb = 0.5 - 0.168736 * c.x - 0.331264 * c.y + 0.5 * c.z
+            let cr = 0.5 + 0.5 * c.x - 0.418688 * c.y - 0.081312 * c.z
+            return SIMD3<Float>(y, cb, cr)
+        }
+    }
+
+    private func prepareWorkingGrid(image: CGImage, personMask: CGImage?, maxSide: Int) -> WorkingGrid {
         let scale = min(1.0, Double(maxSide) / Double(max(image.width, image.height)))
-        let w = max(16, Int(Double(image.width) * scale))
-        let h = max(16, Int(Double(image.height) * scale))
+        let w = max(32, Int((Double(image.width) * scale).rounded()))
+        let h = max(32, Int((Double(image.height) * scale).rounded()))
 
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &pixels,
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let rgbCS = CGColorSpaceCreateDeviceRGB()
+        if let ctx = CGContext(
+            data: &rgba,
             width: w,
             height: h,
             bitsPerComponent: 8,
             bytesPerRow: w * 4,
-            space: colorSpace,
+            space: rgbCS,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return .universalFallback
+        ) {
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
 
+        var personBytes = [UInt8](repeating: 255, count: w * h)
+        if let personMask {
+            let grayCS = CGColorSpaceCreateDeviceGray()
+            if let ctx = CGContext(
+                data: &personBytes,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w,
+                space: grayCS,
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) {
+                ctx.interpolationQuality = .medium
+                ctx.draw(personMask, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+        }
+        let person = personBytes.map { Float($0) / 255.0 }
+
+        // Compute multi-channel Sobel edge magnitude (detects shirt collars, hijabs, hairlines, jaw boundaries)
+        var luma = [Float](repeating: 0, count: w * h)
+        var crArr = [Float](repeating: 0, count: w * h)
+        for i in 0..<(w * h) {
+            let r = Float(rgba[i * 4]) / 255.0
+            let g = Float(rgba[i * 4 + 1]) / 255.0
+            let b = Float(rgba[i * 4 + 2]) / 255.0
+            luma[i] = 0.299 * r + 0.587 * g + 0.114 * b
+            crArr[i] = 0.5 + 0.5 * r - 0.418688 * g - 0.081312 * b
+        }
+
+        var edge = [Float](repeating: 0, count: w * h)
+        if w >= 3 && h >= 3 {
+            for y in 1..<(h - 1) {
+                let rowUp = (y - 1) * w
+                let rowMid = y * w
+                let rowDn = (y + 1) * w
+                for x in 1..<(w - 1) {
+                    let gxL = -luma[rowUp + x - 1] + luma[rowUp + x + 1]
+                            - 2 * luma[rowMid + x - 1] + 2 * luma[rowMid + x + 1]
+                            - luma[rowDn + x - 1] + luma[rowDn + x + 1]
+                    let gyL = -luma[rowUp + x - 1] - 2 * luma[rowUp + x] - luma[rowUp + x + 1]
+                            + luma[rowDn + x - 1] + 2 * luma[rowDn + x] + luma[rowDn + x + 1]
+
+                    let gxC = -crArr[rowUp + x - 1] + crArr[rowUp + x + 1]
+                            - 2 * crArr[rowMid + x - 1] + 2 * crArr[rowMid + x + 1]
+                            - crArr[rowDn + x - 1] + crArr[rowDn + x + 1]
+                    let gyC = -crArr[rowUp + x - 1] - 2 * crArr[rowUp + x] - crArr[rowUp + x + 1]
+                            + crArr[rowDn + x - 1] + 2 * crArr[rowDn + x] + crArr[rowDn + x + 1]
+
+                    let magL = sqrt(gxL * gxL + gyL * gyL) * 0.25
+                    let magC = sqrt(gxC * gxC + gyC * gyC) * 0.55
+                    edge[rowMid + x] = min(1.0, magL + magC)
+                }
+            }
+        }
+
+        return WorkingGrid(width: w, height: h, rgba: rgba, person: person, edge: edge)
+    }
+
+    // MARK: - Multi-Region Color Sampling (Face Skin + Hair + Clothing/Torso)
+
+    private func sampleSkinHairAndClothingProfile(
+        grid: WorkingGrid,
+        faces: [DetectedFaceGeometry],
+        bodyPoses: [DetectedBodyPose]
+    ) -> AdaptiveSkinProfile {
+        guard !faces.isEmpty else { return .universalFallback }
+
+        let w = grid.width
+        let h = grid.height
         var ycbcrSamples: [SIMD3<Float>] = []
         var rgbSamples: [SIMD3<Float>] = []
 
-        func samplePatch(center: CGPoint, radiusNorm: CGFloat) {
+        func sampleSkinPatch(center: CGPoint, radiusNorm: CGFloat) {
             let cx = Int(center.x * CGFloat(w))
             let cy = Int(center.y * CGFloat(h))
             let rad = max(2, Int(radiusNorm * CGFloat(min(w, h))))
@@ -166,20 +311,13 @@ public final class FaceDetectionEngine: @unchecked Sendable {
                     let px = cx + dx
                     let py = cy + dy
                     guard px >= 0, px < w, py >= 0, py < h else { continue }
-                    let idx = (py * w + px) * 4
-                    let r = Float(pixels[idx]) / 255.0
-                    let g = Float(pixels[idx + 1]) / 255.0
-                    let b = Float(pixels[idx + 2]) / 255.0
+                    guard grid.person[py * w + px] > 0.5 else { continue }
 
-                    // Standard BT.601 YCbCr normalized to [0..1] (matches Metal shader)
-                    let y  = 0.299 * r + 0.587 * g + 0.114 * b
-                    let cb = 0.5 - 0.168736 * r - 0.331264 * g + 0.5 * b
-                    let cr = 0.5 + 0.5 * r - 0.418688 * g - 0.081312 * b
-
-                    // Reject deep shadows, specular highlights, and extreme non-skin chroma outliers
-                    if y > 0.12 && y < 0.94 && cb > 0.28 && cb < 0.54 && cr > 0.50 && cr < 0.74 {
-                        ycbcrSamples.append(SIMD3<Float>(y, cb, cr))
-                        rgbSamples.append(SIMD3<Float>(r, g, b))
+                    let rgb = grid.rgbAt(px, py)
+                    let ycc = WorkingGrid.rgbToYCbCr(rgb)
+                    if ycc.x > 0.12 && ycc.x < 0.94 && ycc.y > 0.28 && ycc.y < 0.54 && ycc.z > 0.50 && ycc.z < 0.74 {
+                        ycbcrSamples.append(ycc)
+                        rgbSamples.append(rgb)
                     }
                 }
             }
@@ -191,27 +329,25 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             let mouthC = face.outerLips.centroid
             let noseC = face.nose.centroid
             let faceW = face.boundingBox.width
-            let patchRadius = faceW * 0.075
+            let patchRadius = faceW * 0.07
 
-            // Left cheek (below left eye, outside nose)
             if !face.leftEye.points.isEmpty && !face.outerLips.points.isEmpty {
                 let leftCheek = CGPoint(
-                    x: leftEyeC.x * 0.72 + noseC.x * 0.28 - faceW * 0.05,
+                    x: leftEyeC.x * 0.72 + noseC.x * 0.28 - faceW * 0.04,
                     y: leftEyeC.y * 0.50 + mouthC.y * 0.50
                 )
-                samplePatch(center: leftCheek, radiusNorm: patchRadius)
+                sampleSkinPatch(center: leftCheek, radiusNorm: patchRadius)
 
                 let rightCheek = CGPoint(
-                    x: rightEyeC.x * 0.72 + noseC.x * 0.28 + faceW * 0.05,
+                    x: rightEyeC.x * 0.72 + noseC.x * 0.28 + faceW * 0.04,
                     y: rightEyeC.y * 0.50 + mouthC.y * 0.50
                 )
-                samplePatch(center: rightCheek, radiusNorm: patchRadius)
+                sampleSkinPatch(center: rightCheek, radiusNorm: patchRadius)
             }
 
-            // Forehead center
             let forehead = face.estimatedForehead
             if !forehead.points.isEmpty {
-                samplePatch(center: forehead.centroid, radiusNorm: patchRadius * 0.85)
+                sampleSkinPatch(center: forehead.centroid, radiusNorm: patchRadius * 0.75)
             }
         }
 
@@ -219,9 +355,9 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             return .universalFallback
         }
 
-        // Compute robust trimmed mean (drop extreme 10% luminance tails to ignore blemishes/speculars)
+        // Robust trimmed mean (drop extreme 12% luminance tails)
         let sortedIndices = ycbcrSamples.indices.sorted { ycbcrSamples[$0].x < ycbcrSamples[$1].x }
-        let trim = max(1, sortedIndices.count / 10)
+        let trim = max(1, sortedIndices.count / 8)
         let trimmedIndices = sortedIndices[trim..<(sortedIndices.count - trim)]
 
         var meanYCbCr = SIMD3<Float>(repeating: 0)
@@ -239,13 +375,441 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             let d = ycbcrSamples[i] - meanYCbCr
             variance += d * d
         }
+        // Tighter chroma std dev prevents beige/tan/peach clothing from matching face skin
         let stdYCbCr = SIMD3<Float>(
-            max(0.14, min(0.32, sqrt(variance.x / count) * 2.2)),
-            max(0.032, min(0.095, sqrt(variance.y / count) * 2.4)),
-            max(0.035, min(0.105, sqrt(variance.z / count) * 2.4))
+            max(0.12, min(0.26, sqrt(variance.x / count) * 1.9)),
+            max(0.022, min(0.068, sqrt(variance.y / count) * 2.0)),
+            max(0.024, min(0.072, sqrt(variance.z / count) * 2.0))
         )
 
-        return AdaptiveSkinProfile(meanYCbCr: meanYCbCr, stdYCbCr: stdYCbCr, meanRGB: meanRGB)
+        // Sample Hair / Headscarf color just above forehead
+        var hairSamples: [SIMD3<Float>] = []
+        for face in faces {
+            let topX = face.boundingBox.midX
+            let topY = max(0.02, face.boundingBox.minY - face.boundingBox.height * 0.24)
+            let rad = max(3, Int(face.boundingBox.width * 0.14 * CGFloat(min(w, h))))
+            let cx = Int(topX * CGFloat(w))
+            let cy = Int(topY * CGFloat(h))
+            for dy in -rad...rad {
+                for dx in -rad...rad where dx * dx + dy * dy <= rad * rad {
+                    let px = cx + dx, py = cy + dy
+                    guard px >= 0, px < w, py >= 0, py < h else { continue }
+                    guard grid.person[py * w + px] > 0.65 else { continue }
+                    let ycc = grid.ycbcrAt(px, py)
+                    if weightedYCbCrDist(ycc, meanYCbCr) > 0.08 {
+                        hairSamples.append(ycc)
+                    }
+                }
+            }
+        }
+        var hairYCbCr = SIMD3<Float>(0.1, 0.5, 0.5)
+        var hasHair = false
+        if hairSamples.count >= 12 {
+            hairYCbCr = hairSamples.reduce(SIMD3<Float>(repeating: 0), +) / Float(hairSamples.count)
+            hasHair = weightedYCbCrDist(hairYCbCr, meanYCbCr) > 0.09
+        }
+
+        // Sample Clothing / Torso color from chest region below neck/collar (via Body Pose or face geometry)
+        var clothingSamples: [SIMD3<Float>] = []
+        for face in faces {
+            let matchedPose = closestBodyPose(to: face, in: bodyPoses)
+            let chestCenter: CGPoint
+            let chestRX: CGFloat
+            let chestRY: CGFloat
+
+            if let pose = matchedPose, let ls = pose.leftShoulder, let rs = pose.rightShoulder {
+                let midShoulder = CGPoint(x: (ls.x + rs.x) * 0.5, y: (ls.y + rs.y) * 0.5)
+                let shoulderSpan = max(face.boundingBox.width, hypot(ls.x - rs.x, ls.y - rs.y))
+                chestCenter = CGPoint(
+                    x: midShoulder.x,
+                    y: min(0.95, midShoulder.y + shoulderSpan * 0.36)
+                )
+                chestRX = shoulderSpan * 0.28
+                chestRY = shoulderSpan * 0.16
+            } else {
+                // Fallback below chin/neck for half-body / headshot portraits
+                let chinY = face.faceContour.points.map(\.y).max() ?? face.boundingBox.maxY
+                chestCenter = CGPoint(
+                    x: face.boundingBox.midX,
+                    y: min(0.95, chinY + face.boundingBox.height * 0.72)
+                )
+                chestRX = face.boundingBox.width * 0.45
+                chestRY = face.boundingBox.height * 0.18
+            }
+
+            let minX = max(0, Int((chestCenter.x - chestRX) * CGFloat(w)))
+            let maxX = min(w - 1, Int((chestCenter.x + chestRX) * CGFloat(w)))
+            let minY = max(0, Int((chestCenter.y - chestRY) * CGFloat(h)))
+            let maxY = min(h - 1, Int((chestCenter.y + chestRY) * CGFloat(h)))
+
+            if minX < maxX && minY < maxY {
+                for py in minY...maxY {
+                    for px in minX...maxX {
+                        guard grid.person[py * w + px] > 0.72 else { continue }
+                        let ycc = grid.ycbcrAt(px, py)
+                        // Only treat as clothing sample if distinguishable from cheek skin
+                        if weightedYCbCrDist(ycc, meanYCbCr) > 0.045 {
+                            clothingSamples.append(ycc)
+                        }
+                    }
+                }
+            }
+        }
+
+        var clothingYCbCr = SIMD3<Float>(0, 0.5, 0.5)
+        var hasClothing = false
+        if clothingSamples.count >= 20 {
+            clothingYCbCr = clothingSamples.reduce(SIMD3<Float>(repeating: 0), +) / Float(clothingSamples.count)
+            hasClothing = weightedYCbCrDist(clothingYCbCr, meanYCbCr) > 0.05
+        }
+
+        return AdaptiveSkinProfile(
+            meanYCbCr: meanYCbCr,
+            stdYCbCr: stdYCbCr,
+            meanRGB: meanRGB,
+            clothingYCbCr: clothingYCbCr,
+            hasClothingSample: hasClothing,
+            hairYCbCr: hairYCbCr,
+            hasHairSample: hasHair
+        )
+    }
+
+    private func closestBodyPose(to face: DetectedFaceGeometry, in poses: [DetectedBodyPose]) -> DetectedBodyPose? {
+        guard !poses.isEmpty else { return nil }
+        let faceCenter = CGPoint(x: face.boundingBox.midX, y: face.boundingBox.maxY)
+        return poses.min { a, b in
+            let pa = a.neck ?? a.leftShoulder ?? a.rightShoulder ?? CGPoint(x: 10, y: 10)
+            let pb = b.neck ?? b.leftShoulder ?? b.rightShoulder ?? CGPoint(x: 10, y: 10)
+            return hypot(pa.x - faceCenter.x, pa.y - faceCenter.y) < hypot(pb.x - faceCenter.x, pb.y - faceCenter.y)
+        }
+    }
+
+    private func weightedYCbCrDist(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float {
+        let d = a - b
+        return sqrt(d.x * d.x * 0.25 + d.y * d.y * 2.2 + d.z * d.z * 2.4)
+    }
+
+    // MARK: - Geodesic Collar-Stopped Human Skin Mask Builder (Anti-Clothing)
+
+    /// Builds a 4-channel RGBA8 semantic skin probability map:
+    /// - R: Strict Face Only (face oval with hairline/hijab edge-stop & person clip)
+    /// - G: Face + Neck (geodesic propagation from face that stops at shirt collars, hijabs & clothing color)
+    /// - B: Face + Exposed Body Skin (adds pose-guided open arms/shoulders while blocking torso clothing)
+    /// - A: Apple Vision Person Silhouette (guarantees zero background selection)
+    private func buildSemanticHumanSkinMask(
+        grid: WorkingGrid,
+        faces: [DetectedFaceGeometry],
+        bodyPoses: [DetectedBodyPose],
+        profile: AdaptiveSkinProfile,
+        outputSize: CGSize
+    ) -> CGImage? {
+        let w = grid.width
+        let h = grid.height
+        let n = w * h
+        let workSize = CGSize(width: w, height: h)
+
+        // 1. Rasterize geometric anatomical envelopes on working grid
+        let faceSeedBytes = renderGrayscaleChannel(size: workSize, blurSigma: 0.0) { ctx, s in
+            ctx.setFillColor(gray: 1.0, alpha: 1.0)
+            for face in faces {
+                // Core inner face seed (cheeks, nose, chin center — guaranteed human skin)
+                let box = face.boundingBox
+                let seedRect = CGRect(
+                    x: (box.minX + box.width * 0.22) * s.width,
+                    y: (box.minY + box.height * 0.28) * s.height,
+                    width: box.width * 0.56 * s.width,
+                    height: box.height * 0.58 * s.height
+                )
+                ctx.fillEllipse(in: seedRect)
+            }
+        }
+
+        let faceEnvelopeBytes = renderGrayscaleChannel(size: workSize, blurSigma: 2.5) { ctx, s in
+            ctx.setFillColor(gray: 1.0, alpha: 1.0)
+            for face in faces {
+                let oval = face.fullFaceOval.points
+                if oval.count >= 3 {
+                    self.addSmoothClosedPath(points: oval, in: ctx, size: s)
+                    ctx.fillPath()
+                } else {
+                    ctx.fillEllipse(in: CGRect(
+                        x: face.boundingBox.minX * s.width,
+                        y: face.boundingBox.minY * s.height,
+                        width: face.boundingBox.width * s.width,
+                        height: face.boundingBox.height * s.height
+                    ))
+                }
+            }
+        }
+
+        // Anatomical neck trapezoid strictly bounded between chin and upper clavicle/shoulders
+        let neckEnvelopeBytes = renderGrayscaleChannel(size: workSize, blurSigma: 3.0) { ctx, s in
+            ctx.setFillColor(gray: 1.0, alpha: 1.0)
+            for face in faces {
+                let pose = self.closestBodyPose(to: face, in: bodyPoses)
+                let chinY = face.faceContour.points.map(\.y).max() ?? face.boundingBox.maxY
+                let jawMidX = face.boundingBox.midX
+                let fw = face.boundingBox.width
+                let fh = face.boundingBox.height
+
+                let neckBottomY: CGFloat
+                let neckHalfTop = fw * 0.36
+                let neckHalfBottom: CGFloat
+                if let p = pose, let neckPt = p.neck {
+                    neckBottomY = min(0.98, max(chinY + fh * 0.22, neckPt.y + fh * 0.14))
+                    if let ls = p.leftShoulder, let rs = p.rightShoulder {
+                        neckHalfBottom = min(fw * 0.72, hypot(ls.x - rs.x, ls.y - rs.y) * 0.34)
+                    } else {
+                        neckHalfBottom = fw * 0.48
+                    }
+                } else {
+                    neckBottomY = min(0.98, chinY + fh * 0.52)
+                    neckHalfBottom = fw * 0.46
+                }
+
+                let topY = (chinY - fh * 0.08) * s.height
+                let botY = neckBottomY * s.height
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: (jawMidX - neckHalfTop) * s.width, y: topY))
+                ctx.addLine(to: CGPoint(x: (jawMidX + neckHalfTop) * s.width, y: topY))
+                ctx.addLine(to: CGPoint(x: (jawMidX + neckHalfBottom) * s.width, y: botY))
+                ctx.addLine(to: CGPoint(x: (jawMidX - neckHalfBottom) * s.width, y: botY))
+                ctx.closePath()
+                ctx.fillPath()
+            }
+        }
+
+        // Pose-guided limbs (arms/wrists/upper collarbones) for Face + Body mode, excluding torso shirt area
+        let limbsEnvelopeBytes = renderGrayscaleChannel(size: workSize, blurSigma: 3.5) { ctx, s in
+            ctx.setStrokeColor(gray: 1.0, alpha: 1.0)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            for pose in bodyPoses {
+                let refSpan: CGFloat
+                if let ls = pose.leftShoulder, let rs = pose.rightShoulder {
+                    refSpan = max(0.08, hypot(ls.x - rs.x, ls.y - rs.y))
+                } else {
+                    refSpan = 0.22
+                }
+                let limbWidth = max(12.0, refSpan * 0.26 * min(s.width, s.height))
+                ctx.setLineWidth(limbWidth)
+
+                let segments: [(CGPoint?, CGPoint?)] = [
+                    (pose.leftShoulder, pose.leftElbow),
+                    (pose.leftElbow, pose.leftWrist),
+                    (pose.rightShoulder, pose.rightElbow),
+                    (pose.rightElbow, pose.rightWrist)
+                ]
+                for (a, b) in segments {
+                    guard let p1 = a, let p2 = b else { continue }
+                    ctx.beginPath()
+                    ctx.move(to: CGPoint(x: p1.x * s.width, y: p1.y * s.height))
+                    ctx.addLine(to: CGPoint(x: p2.x * s.width, y: p2.y * s.height))
+                    ctx.strokePath()
+                }
+            }
+        }
+
+        // 2. Per-pixel step traversal cost for geodesic collar-stop propagation
+        // Low cost on continuous skin matching cheek chromaticity; HIGH barrier on Sobel edges (collars/hijabs/hair)
+        // and clothing/hair colors!
+        var stepCost = [Float](repeating: 100.0, count: n)
+        var strictSkinMatch = [Float](repeating: 0.0, count: n)
+
+        let invStd = SIMD3<Float>(
+            1.0 / max(profile.stdYCbCr.x * 1.25, 0.08),
+            1.0 / max(profile.stdYCbCr.y * 1.15, 0.025),
+            1.0 / max(profile.stdYCbCr.z * 1.15, 0.028)
+        )
+
+        for y in 0..<h {
+            let row = y * w
+            for x in 0..<w {
+                let idx = row + x
+                let pVal = grid.person[idx]
+                if pVal < 0.25 {
+                    stepCost[idx] = 50.0
+                    continue
+                }
+
+                let ycc = grid.ycbcrAt(x, y)
+                let d = (ycc - profile.meanYCbCr) * invStd
+                let skinDist = sqrt(d.x * d.x * 0.28 + d.y * d.y * 1.35 + d.z * d.z * 1.45)
+
+                // Universal human skin chroma bounds (rejects non-skin fabrics)
+                let inUniversal = (ycc.x > 0.08 && ycc.y > 0.26 && ycc.y < 0.56 && ycc.z > 0.49 && ycc.z < 0.76)
+
+                // Check active competition against sampled clothing & hair colors
+                var nonSkinPenalty: Float = 0.0
+                if profile.hasClothingSample {
+                    let distSkin = weightedYCbCrDist(ycc, profile.meanYCbCr)
+                    let distCloth = weightedYCbCrDist(ycc, profile.clothingYCbCr)
+                    if distCloth < distSkin * 0.92 {
+                        nonSkinPenalty += 6.5
+                    }
+                }
+                if profile.hasHairSample {
+                    let distSkin = weightedYCbCrDist(ycc, profile.meanYCbCr)
+                    let distHair = weightedYCbCrDist(ycc, profile.hairYCbCr)
+                    if distHair < distSkin * 0.85 {
+                        nonSkinPenalty += 5.5
+                    }
+                }
+
+                // Strong edge barrier (shirt collar, hijab edge, hairline, shadow crease)
+                let edgeBarrier = pow(grid.edge[idx], 1.25) * 14.0
+                let colorCost = max(0.0, skinDist - 0.65) * 1.85 + (inUniversal ? 0.0 : 4.0)
+                let personPenalty = (1.0 - pVal) * 8.0
+
+                stepCost[idx] = 0.035 + colorCost + edgeBarrier + nonSkinPenalty + personPenalty
+
+                // Strict color match score used for pose-guided open limbs
+                if inUniversal && nonSkinPenalty < 1.0 && pVal > 0.65 {
+                    let match = max(0.0, min(1.0, 1.0 - (skinDist - 0.85) / 1.15))
+                    strictSkinMatch[idx] = match
+                }
+            }
+        }
+
+        // 3. Fast 4-pass 2D Geodesic Distance Transform from Face Seeds (runs in ~3ms on Apple Silicon!)
+        var geoDist = [Float](repeating: 100.0, count: n)
+        for i in 0..<n {
+            if faceSeedBytes[i] > 128 && grid.person[i] > 0.35 {
+                geoDist[i] = 0.0
+            }
+        }
+
+        if !faces.isEmpty {
+            let maxNormStep: Float = 1.0 / Float(max(w, h))
+            // Run 2 full bi-directional sweeps (4 passes total) for accurate geodesic connectivity around curves
+            for _ in 0..<2 {
+                // Forward sweep (top-left -> bottom-right)
+                for y in 1..<(h - 1) {
+                    let row = y * w
+                    let upRow = (y - 1) * w
+                    for x in 1..<(w - 1) {
+                        let idx = row + x
+                        let c = stepCost[idx] * maxNormStep * 28.0
+                        let dLeft = geoDist[idx - 1] + c
+                        let dUp = geoDist[upRow + x] + c
+                        let dDiagL = geoDist[upRow + x - 1] + c * 1.414
+                        let dDiagR = geoDist[upRow + x + 1] + c * 1.414
+                        let best = min(min(dLeft, dUp), min(dDiagL, dDiagR))
+                        if best < geoDist[idx] { geoDist[idx] = best }
+                    }
+                }
+                // Backward sweep (bottom-right -> top-left)
+                for y in stride(from: h - 2, through: 1, by: -1) {
+                    let row = y * w
+                    let dnRow = (y + 1) * w
+                    for x in stride(from: w - 2, through: 1, by: -1) {
+                        let idx = row + x
+                        let c = stepCost[idx] * maxNormStep * 28.0
+                        let dRight = geoDist[idx + 1] + c
+                        let dDown = geoDist[dnRow + x] + c
+                        let dDiagR = geoDist[dnRow + x + 1] + c * 1.414
+                        let dDiagL = geoDist[dnRow + x - 1] + c * 1.414
+                        let best = min(min(dRight, dDown), min(dDiagR, dDiagL))
+                        if best < geoDist[idx] { geoDist[idx] = best }
+                    }
+                }
+            }
+        }
+
+        // 4. Convert geodesic distances & anatomical envelopes into 4 clean uint8 channels
+        var rFaceOnly = [UInt8](repeating: 0, count: n)
+        var gFaceNeck = [UInt8](repeating: 0, count: n)
+        var bFaceBody = [UInt8](repeating: 0, count: n)
+        var aPerson   = [UInt8](repeating: 0, count: n)
+
+        for i in 0..<n {
+            let pVal = grid.person[i]
+            let faceEnv = Float(faceEnvelopeBytes[i]) / 255.0
+            let neckEnv = Float(neckEnvelopeBytes[i]) / 255.0
+            let limbEnv = Float(limbsEnvelopeBytes[i]) / 255.0
+
+            // Smooth geodesic acceptance curve: drops sharply to 0 behind shirt collar or hairline!
+            let gd = geoDist[i]
+            let geoFaceProb = smoothstep(2.45, 0.95, gd)
+            let geoNeckProb = smoothstep(2.85, 1.15, gd)
+
+            // R: Strict Face Only (face oval clipped by person mask & geodesic hairline boundary)
+            let faceOnlyVal = faceEnv * pVal * max(faceEnv * 0.45, geoFaceProb)
+
+            // G: Face + Neck (face + collar-stopped neck within anatomical neck envelope)
+            let neckConnected = neckEnv * pVal * geoNeckProb
+            let faceNeckVal = max(faceOnlyVal, neckConnected)
+
+            // B: Face + Exposed Body (adds pose-guided arms/hands with strict skin match & anti-clothing)
+            let exposedLimbs = limbEnv * pVal * strictSkinMatch[i]
+            let faceBodyVal = max(faceNeckVal, exposedLimbs)
+
+            rFaceOnly[i] = UInt8(max(0, min(255, Int(faceOnlyVal * 255.0))))
+            gFaceNeck[i] = UInt8(max(0, min(255, Int(faceNeckVal * 255.0))))
+            bFaceBody[i] = UInt8(max(0, min(255, Int(faceBodyVal * 255.0))))
+            aPerson[i]   = UInt8(max(0, min(255, Int(pVal * 255.0))))
+        }
+
+        // Lightly feather the semantic channels so transitions along jaw/collar are natural
+        let smoothR = featherGrayscaleBuffer(rFaceOnly, size: workSize, sigma: 1.4, targetSize: outputSize)
+        let smoothG = featherGrayscaleBuffer(gFaceNeck, size: workSize, sigma: 1.6, targetSize: outputSize)
+        let smoothB = featherGrayscaleBuffer(bFaceBody, size: workSize, sigma: 1.8, targetSize: outputSize)
+        let smoothA = featherGrayscaleBuffer(aPerson, size: workSize, sigma: 1.0, targetSize: outputSize)
+
+        return packRGBA(r: smoothR, g: smoothG, b: smoothB, a: smoothA, size: outputSize)
+    }
+
+    private func smoothstep(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+        let t = max(0.0, min(1.0, (x - edge0) / (edge1 - edge0)))
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    private func featherGrayscaleBuffer(
+        _ bytes: [UInt8],
+        size: CGSize,
+        sigma: Double,
+        targetSize: CGSize
+    ) -> [UInt8] {
+        let w = Int(size.width)
+        let h = Int(size.height)
+        let tw = Int(targetSize.width)
+        let th = Int(targetSize.height)
+        let cs = CGColorSpaceCreateDeviceGray()
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+              var cg = CGImage(
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bitsPerPixel: 8,
+                bytesPerRow: w,
+                space: cs,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+              ) else {
+            return [UInt8](repeating: 0, count: tw * th)
+        }
+
+        if sigma > 0.2 {
+            cg = blurChannelImage(cg, radius: sigma)
+        }
+
+        var out = [UInt8](repeating: 0, count: tw * th)
+        if let ctx = CGContext(
+            data: &out,
+            width: tw,
+            height: th,
+            bitsPerComponent: 8,
+            bytesPerRow: tw,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) {
+            ctx.interpolationQuality = .high
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        }
+        return out
     }
 
     // MARK: - Multi-Channel Mask Rasterization
@@ -348,7 +912,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
 
         let cs = CGColorSpaceCreateDeviceRGB()
         guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
-        // Use non-premultiplied last so alpha channel stores independent mask data without premultiplying RGB!
         return CGImage(
             width: w,
             height: h,
@@ -368,8 +931,7 @@ public final class FaceDetectionEngine: @unchecked Sendable {
     private func renderAnatomyMask(faces: [DetectedFaceGeometry], size: CGSize) -> CGImage? {
         let blurScale = Double(min(size.width, size.height)) / 512.0
 
-        // R: Face skin region (full face oval)
-        let rChannel = renderGrayscaleChannel(size: size, blurSigma: 7.0 * blurScale) { ctx, s in
+        let rChannel = renderGrayscaleChannel(size: size, blurSigma: 6.0 * blurScale) { ctx, s in
             ctx.setFillColor(gray: 1.0, alpha: 1.0)
             for face in faces {
                 let oval = face.fullFaceOval.points
@@ -388,7 +950,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             }
         }
 
-        // G: Lips mask (outer lips filled white, inner open mouth punched out black)
         let gChannel = renderGrayscaleChannel(size: size, blurSigma: 2.0 * blurScale) { ctx, s in
             for face in faces {
                 if face.outerLips.points.count >= 3 {
@@ -404,7 +965,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             }
         }
 
-        // B: Eyes + Eyebrows + nostrils exclusion
         let bChannel = renderGrayscaleChannel(size: size, blurSigma: 3.0 * blurScale) { ctx, s in
             ctx.setFillColor(gray: 1.0, alpha: 1.0)
             for face in faces {
@@ -414,7 +974,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
                         ctx.fillPath()
                     }
                 }
-                // Slight expansion stroke for eyelashes & brow edges
                 ctx.setStrokeColor(gray: 1.0, alpha: 1.0)
                 ctx.setLineWidth(max(2.0, face.boundingBox.width * s.width * 0.025))
                 ctx.setLineJoin(.round)
@@ -428,7 +987,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             }
         }
 
-        // A: Inner mouth / teeth whitening mask
         let aChannel = renderGrayscaleChannel(size: size, blurSigma: 1.6 * blurScale) { ctx, s in
             ctx.setFillColor(gray: 1.0, alpha: 1.0)
             for face in faces where face.innerLips.points.count >= 3 {
@@ -448,7 +1006,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
     ) -> CGImage? {
         let blurScale = Double(min(size.width, size.height)) / 512.0
 
-        // R: Cheek Blush Zone
         let rChannel = renderGrayscaleChannel(size: size, blurSigma: 18.0 * blurScale) { ctx, s in
             ctx.setFillColor(gray: 1.0, alpha: 1.0)
             for face in faces {
@@ -498,7 +1055,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             }
         }
 
-        // G: Eyeshadow Zone (soft arc above upper eyelid, below eyebrow)
         let gChannel = renderGrayscaleChannel(size: size, blurSigma: 7.0 * blurScale) { ctx, s in
             for face in faces {
                 let pairs: [(NormalizedPolygon, NormalizedPolygon)] = [
@@ -516,7 +1072,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
                     ctx.setFillColor(gray: 1.0, alpha: 1.0)
                     ctx.fillEllipse(in: CGRect(x: centerX - rx, y: topY - ry * 0.45, width: rx * 2, height: ry * 1.3))
 
-                    // Punch out the eye interior so eyeshadow sits on eyelid skin only
                     ctx.setFillColor(gray: 0.0, alpha: 1.0)
                     self.addSmoothClosedPath(points: eye.points, in: ctx, size: s)
                     ctx.fillPath()
@@ -524,7 +1079,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             }
         }
 
-        // B: Under-Eye Dark Circle Crescent
         let bChannel = renderGrayscaleChannel(size: size, blurSigma: 8.5 * blurScale) { ctx, s in
             for face in faces {
                 for eye in [face.leftEye, face.rightEye] where eye.points.count >= 4 {
@@ -537,7 +1091,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
                     ctx.setFillColor(gray: 1.0, alpha: 1.0)
                     ctx.fillEllipse(in: CGRect(x: cx - rx, y: cy - ry * 0.5, width: rx * 2, height: ry * 1.25))
 
-                    // Keep eye itself untouched
                     ctx.setFillColor(gray: 0.0, alpha: 1.0)
                     self.addSmoothClosedPath(points: eye.points, in: ctx, size: s)
                     ctx.fillPath()
@@ -545,7 +1098,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             }
         }
 
-        // A: Contour (< 0.5) & Highlight (> 0.5) sculpting map; neutral = 0.5 (128)
         let aChannel = renderGrayscaleChannel(size: size, blurSigma: 14.0 * blurScale) { ctx, s in
             ctx.setFillColor(gray: 0.5, alpha: 1.0)
             ctx.fill(CGRect(origin: .zero, size: s))
@@ -557,7 +1109,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
                 let rightEye = face.rightEye.centroid
                 let mouth = face.outerLips.centroid
 
-                // CONTOUR (darker -> < 0.5): cheek hollows & jaw edges
                 ctx.setFillColor(gray: 0.08, alpha: 1.0)
                 if !face.leftEye.points.isEmpty && !face.outerLips.points.isEmpty {
                     let leftHollow = CGPoint(
@@ -572,7 +1123,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
                     ctx.fillEllipse(in: CGRect(x: rightHollow.x - fw * 0.10, y: rightHollow.y - fh * 0.14, width: fw * 0.20, height: fh * 0.28))
                 }
 
-                // HIGHLIGHT (brighter -> > 0.5): nose bridge, center forehead, upper cheekbones, chin
                 ctx.setFillColor(gray: 0.96, alpha: 1.0)
                 if face.noseCrest.points.count >= 2 {
                     ctx.setStrokeColor(gray: 0.96, alpha: 1.0)
@@ -593,7 +1143,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
                         height: fh * 0.14
                     ))
                 }
-                // Chin highlight
                 if !face.outerLips.points.isEmpty {
                     let chinY = (mouth.y + face.boundingBox.height * 0.16) * s.height
                     ctx.fillEllipse(in: CGRect(
@@ -633,7 +1182,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
             }
         }
 
-        // Upper lash line (upper half of eye contour)
         let bChannel = renderGrayscaleChannel(size: size, blurSigma: 1.4 * blurScale) { ctx, s in
             ctx.setStrokeColor(gray: 1.0, alpha: 1.0)
             ctx.setLineCap(.round)
@@ -643,7 +1191,6 @@ public final class FaceDetectionEngine: @unchecked Sendable {
                 ctx.setLineWidth(lw)
                 for eye in [face.leftEye, face.rightEye] where eye.points.count >= 4 {
                     let midY = eye.centroid.y
-                    // Upper eyelid points have smaller Y in top-left coordinates
                     let upperPts = eye.points
                         .filter { $0.y <= midY + eye.boundingBox.height * 0.12 }
                         .sorted { $0.x < $1.x }

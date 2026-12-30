@@ -49,7 +49,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
     private var sourceTexture: MTLTexture?
     private var anatomyMaskTexture: MTLTexture?
     private var makeupZoneTexture: MTLTexture?
-    private var personMaskTexture: MTLTexture?
+    private var semanticSkinTexture: MTLTexture?
     private var eyeDetailTexture: MTLTexture?
     private var manualBrushTexture: MTLTexture?
 
@@ -149,7 +149,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
 
         anatomyMaskTexture = nil
         makeupZoneTexture = nil
-        personMaskTexture = nil
+        semanticSkinTexture = nil
         eyeDetailTexture = nil
     }
 
@@ -161,8 +161,8 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         if let makeup = analysis.makeupZoneMaskImage {
             makeupZoneTexture = try makeTexture(from: makeup, pixelFormat: .rgba8Unorm)
         }
-        if let person = analysis.personMaskImage {
-            personMaskTexture = try makeGrayscaleTexture(from: person)
+        if let semantic = analysis.semanticSkinMaskImage {
+            semanticSkinTexture = try makeTexture(from: semantic, pixelFormat: .rgba8Unorm)
         }
         if let eye = analysis.eyeDetailMaskImage {
             eyeDetailTexture = try makeTexture(from: eye, pixelFormat: .rgba8Unorm)
@@ -269,7 +269,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
             source: src,
             anatomy: anatomyMaskTexture ?? fallbackBlackTex,
             makeupZone: makeupZoneTexture ?? fallbackNeutralSculptTex,
-            person: personMaskTexture ?? fallbackBlackTex,
+            semanticSkin: semanticSkinTexture ?? fallbackBlackTex,
             eyeDetail: eyeDetailTexture ?? fallbackBlackTex,
             manualMask: manualBrushTexture ?? fallbackNeutralMaskTex,
             skinMaskOut: skinMask,
@@ -303,7 +303,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         let src = try makeTexture(from: sourceImage, pixelFormat: .rgba8Unorm)
         let anatomy = try analysis?.anatomyMaskImage.map { try makeTexture(from: $0, pixelFormat: .rgba8Unorm) } ?? fallbackBlackTex
         let makeup = try analysis?.makeupZoneMaskImage.map { try makeTexture(from: $0, pixelFormat: .rgba8Unorm) } ?? fallbackNeutralSculptTex
-        let person = try analysis?.personMaskImage.map { try makeGrayscaleTexture(from: $0) } ?? fallbackBlackTex
+        let semanticSkin = try analysis?.semanticSkinMaskImage.map { try makeTexture(from: $0, pixelFormat: .rgba8Unorm) } ?? fallbackBlackTex
         let eye = try analysis?.eyeDetailMaskImage.map { try makeTexture(from: $0, pixelFormat: .rgba8Unorm) } ?? fallbackBlackTex
 
         let manual: MTLTexture
@@ -338,7 +338,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
             source: src,
             anatomy: anatomy,
             makeupZone: makeup,
-            person: person,
+            semanticSkin: semanticSkin,
             eyeDetail: eye,
             manualMask: manual,
             skinMaskOut: skinMask,
@@ -364,7 +364,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         source: MTLTexture,
         anatomy: MTLTexture,
         makeupZone: MTLTexture,
-        person: MTLTexture,
+        semanticSkin: MTLTexture,
         eyeDetail: MTLTexture,
         manualMask: MTLTexture,
         skinMaskOut: MTLTexture,
@@ -406,12 +406,12 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         let fineRadius = Int32(max(2, min(10, Int(round(3.0 * resScale)))))
         let medRadius  = Int32(max(5, min(24, Int(round((9.0 + Double(settings.smoothing.largeUnevenness) * 7.0) * Double(resScale))))))
 
-        // PASS 1: Compute Adaptive Skin Mask
+        // PASS 1: Compute Adaptive Human-Only Skin Mask (Anti-Clothing)
         if let enc = cb.makeComputeCommandEncoder() {
             enc.setComputePipelineState(computeSkinMaskPSO)
             enc.setTexture(source, index: 0)
             enc.setTexture(anatomy, index: 1)
-            enc.setTexture(person, index: 2)
+            enc.setTexture(semanticSkin, index: 2)
             enc.setTexture(manualMask, index: 3)
             enc.setTexture(skinMaskOut, index: 4)
             enc.setBytes(&uniforms, length: MemoryLayout<GPUSkinRetouchUniforms>.stride, index: 0)
@@ -575,44 +575,6 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
             mipmapLevel: 0,
             withBytes: bytes,
             bytesPerRow: w * 4
-        )
-        return tex
-    }
-
-    private func makeGrayscaleTexture(from cgImage: CGImage) throws -> MTLTexture {
-        let w = cgImage.width
-        let h = cgImage.height
-        var bytes = [UInt8](repeating: 0, count: w * h)
-        let cs = CGColorSpaceCreateDeviceGray()
-        guard let ctx = CGContext(
-            data: &bytes,
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: w,
-            space: cs,
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else {
-            throw MetalRendererError.textureCreationFailed
-        }
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r8Unorm,
-            width: w,
-            height: h,
-            mipmapped: false
-        )
-        desc.usage = [.shaderRead]
-        desc.storageMode = supportsUnifiedMemory ? .shared : .managed
-        guard let tex = device.makeTexture(descriptor: desc) else {
-            throw MetalRendererError.textureCreationFailed
-        }
-        tex.replace(
-            region: MTLRegionMake2D(0, 0, w, h),
-            mipmapLevel: 0,
-            withBytes: bytes,
-            bytesPerRow: w
         )
         return tex
     }

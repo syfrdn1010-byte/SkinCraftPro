@@ -81,7 +81,7 @@ public struct InspectorPanelsView: View {
 
     private var skinMaskSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            PanelHeader(title: "Auto Select Kulit Wajah", subtitle: "Apple Vision Neural Engine + Adaptive YCbCr Mask")
+            PanelHeader(title: "Auto Select Kulit Orang", subtitle: "Apple Vision Face + Body Pose + Anti-Clothing Collar Stop")
 
             HStack(spacing: 8) {
                 Button {
@@ -101,18 +101,39 @@ public struct InspectorPanelsView: View {
                 .tint(.pink)
             }
 
-            GroupBox("Automatic Skin Detection") {
+            if let analysis = vm.faceAnalysis {
+                HStack(spacing: 6) {
+                    detectionBadge(text: "Face \(analysis.faces.count)", active: analysis.hasFaces)
+                    detectionBadge(text: "Pose", active: analysis.hasBodyPose)
+                    detectionBadge(text: "Anti-Baju", active: analysis.skinProfile.hasClothingSample)
+                    detectionBadge(text: "Anti-Hair", active: analysis.skinProfile.hasHairSample)
+                }
+            }
+
+            GroupBox("Human Skin Area (Bukan Warna Baju)") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle("Enable Auto Skin Selection", isOn: $vm.settings.skinMask.autoDetectEnabled)
-                    Toggle("Include Neck & Body Skin", isOn: $vm.settings.skinMask.includeNeckAndBody)
+                    Picker("Selection Area", selection: $vm.settings.skinMask.selectionScope) {
+                        ForEach(SkinSelectionScope.allCases) { scope in
+                            Text(scope.rawValue).tag(scope)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Text(scopeHintText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
+                    Toggle("Enable Auto Human Skin Mask", isOn: $vm.settings.skinMask.autoDetectEnabled)
+                    Toggle("Anti-Clothing & Hair Guard", isOn: $vm.settings.skinMask.excludeHairAndClothing)
                     Toggle("Auto-Protect Eyes & Eyebrows", isOn: $vm.settings.skinMask.excludeEyesAndBrows)
                     Toggle("Auto-Protect Lips & Teeth", isOn: $vm.settings.skinMask.excludeLips)
 
                     Divider()
 
-                    StudioSlider(title: "Skin Sensitivity", value: $vm.settings.skinMask.sensitivity, defaultValue: 0.65, onStart: vm.pushUndoSnapshot)
-                    StudioSlider(title: "Color Range Tolerance", value: $vm.settings.skinMask.colorTolerance, defaultValue: 0.55, onStart: vm.pushUndoSnapshot)
-                    StudioSlider(title: "Mask Edge Feather", value: $vm.settings.skinMask.feather, defaultValue: 0.40, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Collar & Edge Barrier", value: $vm.settings.skinMask.edgeBarrierStrength, defaultValue: 0.72, accent: .pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Skin Sensitivity", value: $vm.settings.skinMask.sensitivity, defaultValue: 0.58, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Color Range Tolerance", value: $vm.settings.skinMask.colorTolerance, defaultValue: 0.45, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Mask Edge Feather", value: $vm.settings.skinMask.feather, defaultValue: 0.35, onStart: vm.pushUndoSnapshot)
                     if vm.settings.skinMask.showMaskOverlay {
                         StudioSlider(title: "Overlay Opacity", value: $vm.settings.skinMask.overlayOpacity, defaultValue: 0.48, onStart: vm.pushUndoSnapshot)
                     }
@@ -159,6 +180,33 @@ public struct InspectorPanelsView: View {
                 .padding(.vertical, 4)
             }
         }
+    }
+
+    private var scopeHintText: String {
+        switch vm.settings.skinMask.selectionScope {
+        case .faceOnly:
+            return "Hanya kulit wajah (kontur wajah Vision) — 0% mengenai baju, hijab, atau latar."
+        case .faceAndNeck:
+            return "Wajah & leher dengan geodesic collar-stop — otomatis berhenti di kerah baju."
+        case .faceAndBody:
+            return "Wajah, leher & lengan terbuka (Body Pose) — tetap memblokir baju torso & latar."
+        }
+    }
+
+    private func detectionBadge(text: String, active: Bool) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(active ? Color.green : Color.gray.opacity(0.5))
+                .frame(width: 6, height: 6)
+            Text(text)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(active ? Color.white : Color.secondary)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(
+            Capsule().fill(active ? Color.white.opacity(0.10) : Color.white.opacity(0.03))
+        )
     }
 
     // MARK: - 2. Skin Smoothing & Repair (Perbaiki Kulit)
