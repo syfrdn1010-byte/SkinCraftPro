@@ -42,6 +42,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
     private let spotAndAutoAcneHealPSO: MTLComputePipelineState
     private let bilateralSeparablePSO: MTLComputePipelineState
     private let skinAndMakeupCompositePSO: MTLComputePipelineState
+    private let aiBeautyReshapePSO: MTLComputePipelineState
 
     private let ciContext: CIContext
 
@@ -59,6 +60,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
     private var fineBlurTexture: MTLTexture?
     private var mediumTempTexture: MTLTexture?
     private var mediumBlurTexture: MTLTexture?
+    private var compositedTexture: MTLTexture?
     private var outputTexture: MTLTexture?
 
     // Neutral fallback textures (1x1) when no face mask is present
@@ -93,6 +95,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         self.spotAndAutoAcneHealPSO = try makePSO("spotAndAutoAcneHeal")
         self.bilateralSeparablePSO = try makePSO("bilateralSeparable")
         self.skinAndMakeupCompositePSO = try makePSO("skinAndMakeupComposite")
+        self.aiBeautyReshapePSO = try makePSO("aiBeautyReshapeAndFinish")
 
         self.fallbackBlackTex = try Self.makeSolidTexture(device: dev, rgba: [0, 0, 0, 0])
         self.fallbackNeutralSculptTex = try Self.makeSolidTexture(device: dev, rgba: [0, 0, 0, 128])
@@ -138,13 +141,14 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         sourceTexture = try makeTexture(from: resized, pixelFormat: .rgba8Unorm)
         manualBrushTexture = try makeNeutralMaskTexture(width: min(w, 1024), height: min(h, 1024))
 
-        // Allocate 16-bit float intermediates for banding-free frequency separation
+        // Allocate 16-bit float intermediates for banding-free frequency separation & AI beauty warp
         skinMaskTexture = try makeComputeTexture(width: w, height: h, format: .r16Float)
         healedTexture = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
         fineTempTexture = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
         fineBlurTexture = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
         mediumTempTexture = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
         mediumBlurTexture = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
+        compositedTexture = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
         outputTexture = try makeComputeTexture(width: w, height: h, format: .rgba8Unorm)
 
         anatomyMaskTexture = nil
@@ -250,6 +254,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
     public func renderPreview(
         settings: RetouchSettings,
         skinProfile: AdaptiveSkinProfile,
+        faces: [DetectedFaceGeometry] = [],
         hasFace: Bool,
         compareMode: CompareMode,
         splitPosition: Float
@@ -261,6 +266,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
               let fineBlur = fineBlurTexture,
               let medTemp = mediumTempTexture,
               let medBlur = mediumBlurTexture,
+              let compTex = compositedTexture,
               let outTex = outputTexture else {
             throw MetalRendererError.textureCreationFailed
         }
@@ -278,9 +284,11 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
             fineBlur: fineBlur,
             mediumTemp: medTemp,
             mediumBlur: medBlur,
+            compositedOut: compTex,
             finalOut: outTex,
             settings: settings,
             skinProfile: skinProfile,
+            faces: faces,
             hasFace: hasFace,
             compareMode: compareMode,
             splitPosition: splitPosition
@@ -329,6 +337,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         let fineBlur = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
         let medTemp = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
         let medBlur = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
+        let compTex = try makeComputeTexture(width: w, height: h, format: .rgba16Float)
         let outTex = try makeComputeTexture(width: w, height: h, format: .rgba8Unorm)
 
         var exportSettings = settings
@@ -347,9 +356,11 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
             fineBlur: fineBlur,
             mediumTemp: medTemp,
             mediumBlur: medBlur,
+            compositedOut: compTex,
             finalOut: outTex,
             settings: exportSettings,
             skinProfile: analysis?.skinProfile ?? .universalFallback,
+            faces: analysis?.faces ?? [],
             hasFace: analysis?.hasFaces ?? false,
             compareMode: .edited,
             splitPosition: 0.5
@@ -373,9 +384,11 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         fineBlur: MTLTexture,
         mediumTemp: MTLTexture,
         mediumBlur: MTLTexture,
+        compositedOut: MTLTexture,
         finalOut: MTLTexture,
         settings: RetouchSettings,
         skinProfile: AdaptiveSkinProfile,
+        faces: [DetectedFaceGeometry],
         hasFace: Bool,
         compareMode: CompareMode,
         splitPosition: Float
@@ -399,6 +412,17 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         var gpuSpots = settings.blemish.manualSpots.prefix(120).map { GPUHealSpot(from: $0) }
         if gpuSpots.isEmpty {
             gpuSpots.append(GPUHealSpot(from: HealSpot(centerX: -1, centerY: -1, radius: 0.001, strength: 0)))
+        }
+
+        var aiUniforms = GPUAIBeautyUniforms(
+            settings: settings,
+            compareMode: compareMode,
+            splitPosition: splitPosition,
+            faceCount: faces.count
+        )
+        var gpuFaces = faces.prefix(4).map { GPUFaceWarpAnchor(from: $0) }
+        if gpuFaces.isEmpty {
+            gpuFaces.append(.empty)
         }
 
         // Resolution-adaptive bilateral radii so results look identical at preview & 45MP export
@@ -444,7 +468,7 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
         encodeBilateral(cb: cb, input: fineBlur, output: mediumTemp, params: &medH)
         encodeBilateral(cb: cb, input: mediumTemp, output: mediumBlur, params: &medV)
 
-        // PASS 4: Final Frequency Separation + Skin Tone + Makeup + Split Composite
+        // PASS 4: Frequency Separation + Skin Tone + Makeup Composite
         if let enc = cb.makeComputeCommandEncoder() {
             enc.setComputePipelineState(skinAndMakeupCompositePSO)
             enc.setTexture(source, index: 0)
@@ -455,9 +479,23 @@ public final class MetalRetouchRenderer: @unchecked Sendable {
             enc.setTexture(anatomy, index: 5)
             enc.setTexture(makeupZone, index: 6)
             enc.setTexture(eyeDetail, index: 7)
-            enc.setTexture(finalOut, index: 8)
+            enc.setTexture(compositedOut, index: 8)
             enc.setBytes(&uniforms, length: MemoryLayout<GPUSkinRetouchUniforms>.stride, index: 0)
             dispatch2D(encoder: enc, pso: skinAndMakeupCompositePSO, width: w, height: h)
+            enc.endEncoding()
+        }
+
+        // PASS 5: AI Beauty Face Sculpt (RBF Landmark Warp), 3D Relight, Glass Skin Glow & Split Compare
+        if let enc = cb.makeComputeCommandEncoder() {
+            enc.setComputePipelineState(aiBeautyReshapePSO)
+            enc.setTexture(source, index: 0)
+            enc.setTexture(compositedOut, index: 1)
+            enc.setTexture(fineBlur, index: 2)
+            enc.setTexture(skinMaskOut, index: 3)
+            enc.setTexture(finalOut, index: 4)
+            enc.setBytes(&aiUniforms, length: MemoryLayout<GPUAIBeautyUniforms>.stride, index: 0)
+            enc.setBytes(&gpuFaces, length: MemoryLayout<GPUFaceWarpAnchor>.stride * gpuFaces.count, index: 1)
+            dispatch2D(encoder: enc, pso: aiBeautyReshapePSO, width: w, height: h)
             enc.endEncoding()
         }
 

@@ -5,6 +5,7 @@ import Combine
 import UniformTypeIdentifiers
 
 public enum InspectorTab: String, CaseIterable, Identifiable {
+    case aiBeauty = "AI Beauty"
     case skinMask = "Skin Mask"
     case smooth = "Smooth"
     case acne = "Acne"
@@ -16,6 +17,7 @@ public enum InspectorTab: String, CaseIterable, Identifiable {
 
     public var icon: String {
         switch self {
+        case .aiBeauty: return "brain.head.profile"
         case .skinMask: return "face.smiling"
         case .smooth: return "sparkles"
         case .acne: return "bandage.fill"
@@ -35,6 +37,7 @@ private struct EditorSnapshot {
 public final class RetouchEditorViewModel: ObservableObject {
     // MARK: - Core Services
     public let faceEngine = FaceDetectionEngine()
+    public let aiBeautyEngine = AIBeautyEngine()
     public private(set) var renderer: MetalRetouchRenderer?
 
     // MARK: - Document & Image State
@@ -42,6 +45,7 @@ public final class RetouchEditorViewModel: ObservableObject {
     @Published public var originalCGImage: CGImage?
     @Published public var previewNSImage: NSImage?
     @Published public var faceAnalysis: FaceAnalysisResult?
+    @Published public var aiDiagnostics: AIBeautyDiagnostics = .empty
     @Published public var isAnalyzingFace: Bool = false
     @Published public var statusMessage: String = "Drop a portrait or click Open Photo to begin"
     @Published public var gpuStatusBadge: String = "Apple Silicon Metal"
@@ -61,7 +65,7 @@ public final class RetouchEditorViewModel: ObservableObject {
     @Published public var activePresetID: UUID?
 
     // MARK: - Editor Tool & Viewport State
-    @Published public var activeTab: InspectorTab = .smooth
+    @Published public var activeTab: InspectorTab = .aiBeauty
     @Published public var activeTool: EditorTool = .inspect
     @Published public var compareMode: CompareMode = .edited {
         didSet { scheduleRender() }
@@ -168,7 +172,9 @@ public final class RetouchEditorViewModel: ObservableObject {
         Task {
             do {
                 let analysis = try await faceEngine.analyze(image: cgImage, blushStyle: settings.makeup.blushStyle)
+                let diagnostics = aiBeautyEngine.diagnose(image: cgImage, analysis: analysis)
                 self.faceAnalysis = analysis
+                self.aiDiagnostics = diagnostics
                 try renderer.uploadFaceAnalysisMasks(analysis)
                 self.isAnalyzingFace = false
 
@@ -177,7 +183,7 @@ public final class RetouchEditorViewModel: ObservableObject {
                 let clothNote = analysis.skinProfile.hasClothingSample ? " + Anti-Clothing" : ""
                 let poseNote = analysis.hasBodyPose ? " + Body Pose" : ""
                 if faceCount > 0 {
-                    statusMessage = "Detected \(faceCount) face\(faceCount > 1 ? "s" : "")\(poseNote)\(clothNote) in \(ms) ms (Apple Neural Engine)"
+                    statusMessage = "Detected \(faceCount) face\(faceCount > 1 ? "s" : "")\(poseNote)\(clothNote) • AI Skin Score: \(diagnostics.skinQualityScore)/100 (\(ms) ms)"
                 } else {
                     statusMessage = "No frontal face detected — using person-silhouette skin isolation (\(ms) ms)"
                 }
@@ -188,6 +194,23 @@ public final class RetouchEditorViewModel: ObservableObject {
                 renderImmediately()
             }
         }
+    }
+
+    /// 1-Click AI Beauty: applies portrait-adaptive retouch, acne repair, makeup, sculpt & studio relight.
+    public func runAIBeautyAuto(style: AIBeautyStyle? = nil, strength: Float? = nil) {
+        guard originalCGImage != nil else { return }
+        pushUndoSnapshot()
+        let chosenStyle = style ?? settings.aiBeauty.style
+        let chosenStrength = strength ?? settings.aiBeauty.masterStrength
+        let updated = aiBeautyEngine.applyAIBeauty(
+            to: settings,
+            diagnostics: aiDiagnostics,
+            style: chosenStyle,
+            strength: chosenStrength
+        )
+        self.settings = updated
+        self.activePresetID = nil
+        statusMessage = "AI Beauty (\(chosenStyle.rawValue) • \(Int(chosenStrength * 100))%) diterapkan — Skin Score \(aiDiagnostics.skinQualityScore)/100"
     }
 
     private func regenerateBlushMask() {
@@ -224,6 +247,7 @@ public final class RetouchEditorViewModel: ObservableObject {
             let outCG = try renderer.renderPreview(
                 settings: settings,
                 skinProfile: faceAnalysis?.skinProfile ?? .universalFallback,
+                faces: faceAnalysis?.faces ?? [],
                 hasFace: faceAnalysis?.hasFaces ?? false,
                 compareMode: compareMode,
                 splitPosition: splitPosition

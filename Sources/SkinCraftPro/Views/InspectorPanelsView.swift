@@ -1,12 +1,14 @@
 import SwiftUI
 
 /// Right-hand SkinFiner-style Inspector Panels covering:
-/// 1. Auto Skin Mask (Auto Select Kulit Wajah)
-/// 2. Skin Smoothing & Repair (Perbaiki Kulit)
-/// 3. Blemish & Acne Removal (Hilangkan Jerawat)
-/// 4. Makeup Enhancement (Perbaiki Makeup)
-/// 5. Skin Tone & Color Grading
-/// 6. Studio & Custom Presets
+/// 1. AI Beauty (Neural Diagnostics + 1-Click AI Beauty + Face Sculpt + Studio Relight)
+/// 2. Auto Skin Mask (Auto Select Kulit Orang)
+/// 3. Skin Smoothing & Repair (Perbaiki Kulit)
+/// 4. Blemish & Acne Removal (Hilangkan Jerawat)
+/// 5. Makeup Enhancement (Perbaiki Makeup)
+/// 6. Skin Tone & Color Grading
+/// 7. Studio & Custom Presets
+/// Every feature section includes an interactive ON/OFF pill switch in its header.
 private final class PresetFormState: ObservableObject {
     @Published var newPresetName: String = ""
     @Published var showingSavePresetField: Bool = false
@@ -22,17 +24,19 @@ public struct InspectorPanelsView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Segmented Studio Tab Bar
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+            // Compact 4-column studio tab grid (7 tabs)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
                 ForEach(InspectorTab.allCases) { tab in
                     Button {
                         vm.activeTab = tab
                     } label: {
                         VStack(spacing: 3) {
                             Image(systemName: tab.icon)
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                             Text(tab.rawValue)
-                                .font(.system(size: 10, weight: .medium))
+                                .font(.system(size: 9.5, weight: .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
@@ -57,6 +61,8 @@ public struct InspectorPanelsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     switch vm.activeTab {
+                    case .aiBeauty:
+                        aiBeautySection
                     case .skinMask:
                         skinMaskSection
                     case .smooth:
@@ -77,7 +83,182 @@ public struct InspectorPanelsView: View {
         .background(Color(red: 0.13, green: 0.135, blue: 0.148))
     }
 
-    // MARK: - 1. Auto Skin Mask Panel (Auto Select Kulit Wajah)
+    // MARK: - 0. AI Beauty Panel (On-Device Apple Neural Engine + Metal GPU)
+
+    private var aiBeautySection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            PanelHeader(
+                title: "AI Beauty Engine",
+                subtitle: "Analisis Kulit Otomatis, Face Sculpt & Studio Relight di Apple Silicon"
+            )
+
+            // AI Skin Diagnostic Card
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("AI Skin Diagnostic", systemImage: "cpu.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.pink)
+                    Spacer()
+                    Text("Score \(vm.aiDiagnostics.skinQualityScore)/100")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.pink.opacity(0.30)))
+                }
+
+                Text(vm.aiDiagnostics.summaryNote)
+                    .font(.caption2)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if vm.originalCGImage != nil {
+                    VStack(spacing: 5) {
+                        diagnosticMeter(label: "Acne / Blemish", value: vm.aiDiagnostics.acneSeverity, tint: Color.orange)
+                        diagnosticMeter(label: "T-Zone Oil Shine", value: vm.aiDiagnostics.oilShineLevel, tint: Color.yellow)
+                        diagnosticMeter(label: "Under-Eye Shadow", value: vm.aiDiagnostics.darkCircleLevel, tint: Color.purple)
+                        diagnosticMeter(label: "Redness", value: vm.aiDiagnostics.rednessLevel, tint: Color.pink)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.pink.opacity(0.28), lineWidth: 1))
+
+            // 1-Click AI Auto Beauty Engine
+            ToggleableSectionBox(
+                title: "AI Auto Beauty Engine",
+                isOn: $vm.settings.aiBeauty.enabled,
+                onToggle: { _ in vm.pushUndoSnapshot() }
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                        ForEach(AIBeautyStyle.allCases) { style in
+                            let selected = vm.settings.aiBeauty.style == style
+                            Button {
+                                vm.settings.aiBeauty.style = style
+                                if vm.originalCGImage != nil {
+                                    vm.runAIBeautyAuto(style: style, strength: vm.settings.aiBeauty.masterStrength)
+                                }
+                            } label: {
+                                Text(style.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .fill(selected ? Color.pink.opacity(0.32) : Color.white.opacity(0.06))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .stroke(selected ? Color.pink : Color.white.opacity(0.08), lineWidth: 1)
+                                    )
+                                    .foregroundStyle(selected ? Color.white : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Text(vm.settings.aiBeauty.style.summary)
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+
+                    StudioSlider(
+                        title: "AI Beauty Strength",
+                        value: $vm.settings.aiBeauty.masterStrength,
+                        defaultValue: 0.70,
+                        accent: Color.pink,
+                        onStart: vm.pushUndoSnapshot
+                    )
+
+                    Button {
+                        vm.runAIBeautyAuto()
+                    } label: {
+                        Label("Apply 1-Click AI Beauty", systemImage: "wand.and.stars")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.pink)
+                    .disabled(vm.originalCGImage == nil || vm.isAnalyzingFace)
+                }
+            }
+
+            // AI Landmark Face Sculpt & Reshape
+            ToggleableSectionBox(
+                title: "AI Face Sculpt & Reshape",
+                isOn: $vm.settings.aiBeauty.faceReshapeEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    let ai = vm.settings.aiBeauty
+                    let allZero = ai.slimFace < 0.01 && ai.eyeEnlarge < 0.01 && ai.noseSlim < 0.01 && ai.chinSculpt < 0.01 && ai.smileLift < 0.01
+                    if enabled && allZero {
+                        vm.settings.aiBeauty.enabled = true
+                        vm.settings.aiBeauty.slimFace = 0.22
+                        vm.settings.aiBeauty.eyeEnlarge = 0.14
+                        vm.settings.aiBeauty.noseSlim = 0.12
+                        vm.settings.aiBeauty.chinSculpt = 0.10
+                        vm.settings.aiBeauty.smileLift = 0.10
+                    }
+                }
+            ) {
+                VStack(spacing: 10) {
+                    StudioSlider(title: "Slim Face / V-Line", value: $vm.settings.aiBeauty.slimFace, defaultValue: 0.0, accent: Color.pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Eye Enlarge (Mata)", value: $vm.settings.aiBeauty.eyeEnlarge, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Nose Slim (Hidung)", value: $vm.settings.aiBeauty.noseSlim, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "V-Chin Sculpt (Dagu)", value: $vm.settings.aiBeauty.chinSculpt, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Smile Lift (Senyum)", value: $vm.settings.aiBeauty.smileLift, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
+                }
+            }
+
+            // AI Studio 3D Relight & Glass Skin Radiance
+            ToggleableSectionBox(
+                title: "AI Studio Relight & Glow",
+                isOn: $vm.settings.aiBeauty.radianceEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    let ai = vm.settings.aiBeauty
+                    let allZero = ai.studioRelight < 0.01 && ai.glassSkinGlow < 0.01 && ai.smartDetailClarity < 0.01
+                    if enabled && allZero {
+                        vm.settings.aiBeauty.enabled = true
+                        vm.settings.aiBeauty.studioRelight = 0.30
+                        vm.settings.aiBeauty.glassSkinGlow = 0.28
+                        vm.settings.aiBeauty.smartDetailClarity = 0.25
+                    }
+                }
+            ) {
+                VStack(spacing: 10) {
+                    StudioSlider(title: "AI 3D Studio Relight", value: $vm.settings.aiBeauty.studioRelight, defaultValue: 0.0, accent: Color.orange, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "AI Glass Skin Glow", value: $vm.settings.aiBeauty.glassSkinGlow, defaultValue: 0.0, accent: Color.pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "AI Smart Detail Clarity", value: $vm.settings.aiBeauty.smartDetailClarity, defaultValue: 0.0, accent: Color.cyan, onStart: vm.pushUndoSnapshot)
+                }
+            }
+        }
+    }
+
+    private func diagnosticMeter(label: String, value: Float, tint: Color) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(Color.secondary)
+                .frame(width: 96, alignment: .leading)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.08))
+                    Capsule()
+                        .fill(tint)
+                        .frame(width: max(3, g.size.width * CGFloat(max(0, min(1, value)))))
+                }
+            }
+            .frame(height: 5)
+            Text("\(Int(round(value * 100)))%")
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundStyle(Color.secondary)
+                .frame(width: 30, alignment: .trailing)
+        }
+    }
+
+    // MARK: - 1. Auto Skin Mask Panel (Auto Select Kulit Orang)
 
     private var skinMaskSection: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -91,14 +272,14 @@ public struct InspectorPanelsView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.pink)
+                .tint(Color.pink)
                 .disabled(vm.originalCGImage == nil || vm.isAnalyzingFace)
 
                 Toggle(isOn: $vm.settings.skinMask.showMaskOverlay) {
                     Label("Show Mask", systemImage: "eye")
                 }
                 .toggleStyle(.button)
-                .tint(.pink)
+                .tint(Color.pink)
             }
 
             if let analysis = vm.faceAnalysis {
@@ -110,7 +291,11 @@ public struct InspectorPanelsView: View {
                 }
             }
 
-            GroupBox("Human Skin Area (Bukan Warna Baju)") {
+            ToggleableSectionBox(
+                title: "Human Skin Area (Bukan Warna Baju)",
+                isOn: $vm.settings.skinMask.autoDetectEnabled,
+                onToggle: { _ in vm.pushUndoSnapshot() }
+            ) {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("Selection Area", selection: $vm.settings.skinMask.selectionScope) {
                         ForEach(SkinSelectionScope.allCases) { scope in
@@ -121,16 +306,15 @@ public struct InspectorPanelsView: View {
 
                     Text(scopeHintText)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
 
-                    Toggle("Enable Auto Human Skin Mask", isOn: $vm.settings.skinMask.autoDetectEnabled)
                     Toggle("Anti-Clothing & Hair Guard", isOn: $vm.settings.skinMask.excludeHairAndClothing)
                     Toggle("Auto-Protect Eyes & Eyebrows", isOn: $vm.settings.skinMask.excludeEyesAndBrows)
                     Toggle("Auto-Protect Lips & Teeth", isOn: $vm.settings.skinMask.excludeLips)
 
                     Divider()
 
-                    StudioSlider(title: "Collar & Edge Barrier", value: $vm.settings.skinMask.edgeBarrierStrength, defaultValue: 0.72, accent: .pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Collar & Edge Barrier", value: $vm.settings.skinMask.edgeBarrierStrength, defaultValue: 0.72, accent: Color.pink, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Skin Sensitivity", value: $vm.settings.skinMask.sensitivity, defaultValue: 0.58, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Color Range Tolerance", value: $vm.settings.skinMask.colorTolerance, defaultValue: 0.45, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Mask Edge Feather", value: $vm.settings.skinMask.feather, defaultValue: 0.35, onStart: vm.pushUndoSnapshot)
@@ -138,10 +322,13 @@ public struct InspectorPanelsView: View {
                         StudioSlider(title: "Overlay Opacity", value: $vm.settings.skinMask.overlayOpacity, defaultValue: 0.48, onStart: vm.pushUndoSnapshot)
                     }
                 }
-                .padding(.vertical, 4)
             }
 
-            GroupBox("Manual Skin Mask Brush") {
+            ToggleableSectionBox(
+                title: "Manual Skin Mask Brush",
+                isOn: $vm.settings.skinMask.manualMaskEnabled,
+                onToggle: { _ in vm.pushUndoSnapshot() }
+            ) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         Button {
@@ -177,7 +364,6 @@ public struct InspectorPanelsView: View {
                     }
                     .buttonStyle(.bordered)
                 }
-                .padding(.vertical, 4)
             }
         }
     }
@@ -215,26 +401,49 @@ public struct InspectorPanelsView: View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHeader(title: "Perbaiki Kulit", subtitle: "Texture-Preserving Frequency Separation")
 
-            GroupBox("Auto-Texture Smoothing") {
+            ToggleableSectionBox(
+                title: "Auto-Texture Smoothing",
+                isOn: $vm.settings.smoothing.textureSmoothingEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    if enabled && vm.settings.smoothing.overallSmoothness < 0.01 {
+                        vm.settings.smoothing.overallSmoothness = 0.45
+                        vm.settings.smoothing.fineTexture = 0.35
+                        vm.settings.smoothing.mediumDefects = 0.50
+                    }
+                }
+            ) {
                 VStack(spacing: 10) {
-                    StudioSlider(title: "Overall Smoothness", value: $vm.settings.smoothing.overallSmoothness, defaultValue: 0.45, accent: .pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Overall Smoothness", value: $vm.settings.smoothing.overallSmoothness, defaultValue: 0.45, accent: Color.pink, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Fine Texture Smooth", value: $vm.settings.smoothing.fineTexture, defaultValue: 0.35, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Medium Defects", value: $vm.settings.smoothing.mediumDefects, defaultValue: 0.50, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Large Unevenness", value: $vm.settings.smoothing.largeUnevenness, defaultValue: 0.30, onStart: vm.pushUndoSnapshot)
                     Divider()
-                    StudioSlider(title: "Preserve Natural Pores", value: $vm.settings.smoothing.preservePores, defaultValue: 0.72, accent: .mint, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Preserve Natural Pores", value: $vm.settings.smoothing.preservePores, defaultValue: 0.72, accent: Color.mint, onStart: vm.pushUndoSnapshot)
                 }
-                .padding(.vertical, 4)
             }
 
-            GroupBox("Skin Imperfection Repair") {
+            ToggleableSectionBox(
+                title: "Skin Imperfection Repair",
+                isOn: $vm.settings.smoothing.imperfectionRepairEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    let s = vm.settings.smoothing
+                    let allZero = s.deShine < 0.01 && s.reduceRedness < 0.01 && s.underEyeBrighten < 0.01 && s.wrinkleSoften < 0.01
+                    if enabled && allZero {
+                        vm.settings.smoothing.deShine = 0.25
+                        vm.settings.smoothing.reduceRedness = 0.20
+                        vm.settings.smoothing.underEyeBrighten = 0.30
+                        vm.settings.smoothing.wrinkleSoften = 0.20
+                    }
+                }
+            ) {
                 VStack(spacing: 10) {
                     StudioSlider(title: "Remove Oil Shine (De-Shine)", value: $vm.settings.smoothing.deShine, defaultValue: 0.25, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Reduce Redness / Irritation", value: $vm.settings.smoothing.reduceRedness, defaultValue: 0.20, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Under-Eye Dark Circles", value: $vm.settings.smoothing.underEyeBrighten, defaultValue: 0.30, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Soften Wrinkles & Lines", value: $vm.settings.smoothing.wrinkleSoften, defaultValue: 0.20, onStart: vm.pushUndoSnapshot)
                 }
-                .padding(.vertical, 4)
             }
         }
     }
@@ -245,21 +454,33 @@ public struct InspectorPanelsView: View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHeader(title: "Hilangkan Jerawat", subtitle: "Automatic Acne Detection & Manual Spot Healing")
 
-            GroupBox("Auto Acne & Blemish Removal") {
+            ToggleableSectionBox(
+                title: "Auto Acne & Blemish Removal",
+                isOn: $vm.settings.blemish.autoAcneEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    if enabled && vm.settings.blemish.autoAcneRemoval < 0.01 {
+                        vm.settings.blemish.autoAcneRemoval = 0.50
+                    }
+                }
+            ) {
                 VStack(spacing: 10) {
-                    StudioSlider(title: "Auto Acne Removal", value: $vm.settings.blemish.autoAcneRemoval, defaultValue: 0.45, accent: .orange, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Auto Acne Removal", value: $vm.settings.blemish.autoAcneRemoval, defaultValue: 0.45, accent: Color.orange, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Blemish Sensitivity", value: $vm.settings.blemish.spotSensitivity, defaultValue: 0.55, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Acne Diameter Scale", value: $vm.settings.blemish.acneSize, defaultValue: 0.50, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Inflamed Redness Focus", value: $vm.settings.blemish.rednessFocus, defaultValue: 0.60, onStart: vm.pushUndoSnapshot)
                 }
-                .padding(.vertical, 4)
             }
 
-            GroupBox("Manual Spot Healing Brush") {
+            ToggleableSectionBox(
+                title: "Manual Spot Healing Brush",
+                isOn: $vm.settings.blemish.manualSpotsEnabled,
+                onToggle: { _ in vm.pushUndoSnapshot() }
+            ) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Click directly on stubborn pimples, acne scars, or spots on the portrait to heal with surrounding skin texture.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
 
                     Button {
                         vm.activeTool = (vm.activeTool == .spotHeal) ? .inspect : .spotHeal
@@ -279,7 +500,7 @@ public struct InspectorPanelsView: View {
                     HStack {
                         Text("Healed Spots: \(vm.settings.blemish.manualSpots.count)")
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                         Spacer()
                         Button("Undo Spot") { vm.removeLastHealSpot() }
                             .disabled(vm.settings.blemish.manualSpots.isEmpty)
@@ -288,7 +509,6 @@ public struct InspectorPanelsView: View {
                     }
                     .controlSize(.small)
                 }
-                .padding(.vertical, 4)
             }
         }
     }
@@ -311,7 +531,7 @@ public struct InspectorPanelsView: View {
                 }
             ) {
                 VStack(alignment: .leading, spacing: 10) {
-                    StudioSlider(title: "Lipstick Intensity", value: $vm.settings.makeup.lipIntensity, defaultValue: 0.35, accent: .pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Lipstick Intensity", value: $vm.settings.makeup.lipIntensity, defaultValue: 0.35, accent: Color.pink, onStart: vm.pushUndoSnapshot)
                     SwatchPickerRow(
                         label: "Lip Shade",
                         swatches: [.lipNaturalRose, .lipCoralPeach, .lipClassicRed, .lipBerryPlum, .lipNudePink],
@@ -341,7 +561,7 @@ public struct InspectorPanelsView: View {
                     }
                     .pickerStyle(.segmented)
 
-                    StudioSlider(title: "Blush Intensity", value: $vm.settings.makeup.blushIntensity, defaultValue: 0.28, accent: .pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Blush Intensity", value: $vm.settings.makeup.blushIntensity, defaultValue: 0.28, accent: Color.pink, onStart: vm.pushUndoSnapshot)
                     SwatchPickerRow(
                         label: "Blush Tone",
                         swatches: [.blushSoftRose, .blushWarmPeach, .blushTerracotta],
@@ -395,7 +615,7 @@ public struct InspectorPanelsView: View {
                 }
             ) {
                 VStack(spacing: 10) {
-                    StudioSlider(title: "Teeth Whitening", value: $vm.settings.makeup.teethWhitening, defaultValue: 0.20, accent: .cyan, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Teeth Whitening", value: $vm.settings.makeup.teethWhitening, defaultValue: 0.20, accent: Color.cyan, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Cheek & Jaw Contour", value: $vm.settings.makeup.contourIntensity, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Nose & Cheek Highlight", value: $vm.settings.makeup.highlightIntensity, defaultValue: 0.0, onStart: vm.pushUndoSnapshot)
                 }
@@ -409,16 +629,29 @@ public struct InspectorPanelsView: View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHeader(title: "Skin Tone & Glow", subtitle: "Uniform Complexion & Studio Color Grading")
 
-            GroupBox("Tone Harmonization") {
-                VStack(spacing: 10) {
-                    StudioSlider(title: "Even Skin Tone", value: $vm.settings.skinTone.evenSkinTone, defaultValue: 0.35, accent: .orange, onStart: vm.pushUndoSnapshot)
-                    StudioSlider(title: "Rosy Healthy Glow", value: $vm.settings.skinTone.rosyGlow, defaultValue: 0.0, accent: .pink, onStart: vm.pushUndoSnapshot)
-                    StudioSlider(title: "Golden Tan / Bronze", value: $vm.settings.skinTone.tanBronze, defaultValue: 0.0, accent: .brown, onStart: vm.pushUndoSnapshot)
+            ToggleableSectionBox(
+                title: "Tone Harmonization",
+                isOn: $vm.settings.skinTone.harmonizationEnabled,
+                onToggle: { enabled in
+                    vm.pushUndoSnapshot()
+                    let t = vm.settings.skinTone
+                    if enabled && t.evenSkinTone < 0.01 && t.rosyGlow < 0.01 && t.tanBronze < 0.01 {
+                        vm.settings.skinTone.evenSkinTone = 0.35
+                    }
                 }
-                .padding(.vertical, 4)
+            ) {
+                VStack(spacing: 10) {
+                    StudioSlider(title: "Even Skin Tone", value: $vm.settings.skinTone.evenSkinTone, defaultValue: 0.35, accent: Color.orange, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Rosy Healthy Glow", value: $vm.settings.skinTone.rosyGlow, defaultValue: 0.0, accent: Color.pink, onStart: vm.pushUndoSnapshot)
+                    StudioSlider(title: "Golden Tan / Bronze", value: $vm.settings.skinTone.tanBronze, defaultValue: 0.0, accent: Color.brown, onStart: vm.pushUndoSnapshot)
+                }
             }
 
-            GroupBox("Skin Color Balance") {
+            ToggleableSectionBox(
+                title: "Skin Color Balance",
+                isOn: $vm.settings.skinTone.colorBalanceEnabled,
+                onToggle: { _ in vm.pushUndoSnapshot() }
+            ) {
                 VStack(spacing: 10) {
                     StudioSlider(title: "Warmth (Cool ↔ Warm)", value: $vm.settings.skinTone.warmth, range: -1...1, defaultValue: 0, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Tint (Green ↔ Pink)", value: $vm.settings.skinTone.tint, range: -1...1, defaultValue: 0, onStart: vm.pushUndoSnapshot)
@@ -426,7 +659,6 @@ public struct InspectorPanelsView: View {
                     StudioSlider(title: "Skin Contrast", value: $vm.settings.skinTone.contrast, range: -1...1, defaultValue: 0, onStart: vm.pushUndoSnapshot)
                     StudioSlider(title: "Skin Saturation", value: $vm.settings.skinTone.saturation, range: -1...1, defaultValue: 0, onStart: vm.pushUndoSnapshot)
                 }
-                .padding(.vertical, 4)
             }
         }
     }
@@ -466,17 +698,17 @@ public struct InspectorPanelsView: View {
                         HStack(spacing: 6) {
                             Text(preset.name)
                                 .font(.callout.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color.white)
                             Text(preset.category)
                                 .font(.caption2)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(Color.white.opacity(0.08), in: Capsule())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.secondary)
                         }
                         Text(preset.subtitle)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                             .lineLimit(2)
                     }
                     Spacer()
@@ -518,10 +750,10 @@ private struct PanelHeader: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.headline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.white)
             Text(subtitle)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
         }
     }
 }
@@ -594,7 +826,7 @@ private struct StudioSlider: View {
                 Spacer()
                 Text(formattedValue)
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
             Slider(
                 value: Binding(
@@ -634,7 +866,7 @@ private struct SwatchPickerRow: View {
         HStack(spacing: 8) {
             Text(label)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
             Spacer()
             ForEach(swatches, id: \.self) { swatch in
                 Circle()

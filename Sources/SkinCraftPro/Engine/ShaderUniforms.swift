@@ -88,7 +88,7 @@ public struct GPUSkinRetouchUniforms: Sendable {
         self.maskParams2 = SIMD4<Float>(
             settings.skinMask.excludeHairAndClothing ? 1.0 : 0.0,
             settings.skinMask.edgeBarrierStrength,
-            0.0,
+            settings.skinMask.manualMaskEnabled ? 1.0 : 0.0,
             0.0
         )
         self.maskOverlayOpacity = settings.skinMask.overlayOpacity
@@ -100,38 +100,44 @@ public struct GPUSkinRetouchUniforms: Sendable {
             }
         }()
         self.splitPosition = splitPosition
-        self.manualSpotCount = Int32(min(manualSpotCount, 120))
+        self.manualSpotCount = settings.blemish.manualSpotsEnabled ? Int32(min(manualSpotCount, 120)) : 0
+
+        let texMul: Float = settings.smoothing.textureSmoothingEnabled ? 1.0 : 0.0
+        let impMul: Float = settings.smoothing.imperfectionRepairEnabled ? 1.0 : 0.0
+        let autoAcneMul: Float = settings.blemish.autoAcneEnabled ? 1.0 : 0.0
+        let harmMul: Float = settings.skinTone.harmonizationEnabled ? 1.0 : 0.0
+        let balMul: Float = settings.skinTone.colorBalanceEnabled ? 1.0 : 0.0
 
         self.smoothParams0 = SIMD4<Float>(
-            settings.smoothing.overallSmoothness,
-            settings.smoothing.fineTexture,
-            settings.smoothing.mediumDefects,
-            settings.smoothing.largeUnevenness
+            settings.smoothing.overallSmoothness * texMul,
+            settings.smoothing.fineTexture * texMul,
+            settings.smoothing.mediumDefects * texMul,
+            settings.smoothing.largeUnevenness * texMul
         )
         self.smoothParams1 = SIMD4<Float>(
             settings.smoothing.preservePores,
-            settings.smoothing.deShine,
-            settings.smoothing.reduceRedness,
-            settings.smoothing.underEyeBrighten
+            settings.smoothing.deShine * impMul,
+            settings.smoothing.reduceRedness * impMul,
+            settings.smoothing.underEyeBrighten * impMul
         )
         self.smoothParams2 = SIMD4<Float>(
-            settings.smoothing.wrinkleSoften,
-            settings.blemish.autoAcneRemoval,
+            settings.smoothing.wrinkleSoften * impMul,
+            settings.blemish.autoAcneRemoval * autoAcneMul,
             settings.blemish.spotSensitivity,
             settings.blemish.acneSize
         )
         self.acneRednessFocus = settings.blemish.rednessFocus
-        self.evenSkinTone = settings.skinTone.evenSkinTone
-        self.warmth = settings.skinTone.warmth
-        self.tint = settings.skinTone.tint
+        self.evenSkinTone = settings.skinTone.evenSkinTone * harmMul
+        self.warmth = settings.skinTone.warmth * balMul
+        self.tint = settings.skinTone.tint * balMul
 
         self.toneParams0 = SIMD4<Float>(
-            settings.skinTone.brightness,
-            settings.skinTone.contrast,
-            settings.skinTone.saturation,
-            settings.skinTone.rosyGlow
+            settings.skinTone.brightness * balMul,
+            settings.skinTone.contrast * balMul,
+            settings.skinTone.saturation * balMul,
+            settings.skinTone.rosyGlow * harmMul
         )
-        self.toneParams1 = SIMD4<Float>(settings.skinTone.tanBronze, 0, 0, 0)
+        self.toneParams1 = SIMD4<Float>(settings.skinTone.tanBronze * harmMul, 0, 0, 0)
 
         let lipMul: Float = settings.makeup.lipsEnabled ? 1.0 : 0.0
         let blushMul: Float = settings.makeup.blushEnabled ? 1.0 : 0.0
@@ -208,4 +214,116 @@ public struct GPUBrushStrokeParams: Sendable {
     public var hardness: Float                  // 0..1
     public var opacity: Float                   // 0..1
     public var mode: Int32                      // 1 = add skin (+1.0), -1 = erase skin (0.0), 0 = reset to neutral (0.5)
+}
+
+/// Per-face normalized landmark anchors sent to Metal GPU for smooth AI Face Sculpt & Studio Relight.
+public struct GPUFaceWarpAnchor: Sendable {
+    public var faceCenterAndSize: SIMD4<Float>  // x=cx, y=cy, z=width, w=height
+    public var leftEyeAndRadius: SIMD4<Float>   // x=lx, y=ly, z=eyeRadius, w=unused
+    public var rightEyeAndChin: SIMD4<Float>    // x=rx, y=ry, z=chinX, w=chinY
+    public var noseAndMouth: SIMD4<Float>       // x=noseX, y=noseY, z=mouthX, w=mouthY
+    public var mouthCorners: SIMD4<Float>       // x=leftCornerX, y=leftCornerY, z=rightCornerX, w=rightCornerY
+
+    public init(from face: DetectedFaceGeometry) {
+        let box = face.boundingBox
+        let leftEyeC = face.leftEye.points.isEmpty
+            ? CGPoint(x: box.minX + box.width * 0.32, y: box.minY + box.height * 0.38)
+            : face.leftEye.centroid
+        let rightEyeC = face.rightEye.points.isEmpty
+            ? CGPoint(x: box.minX + box.width * 0.68, y: box.minY + box.height * 0.38)
+            : face.rightEye.centroid
+        let eyeW = max(face.leftEye.boundingBox.width, face.rightEye.boundingBox.width, box.width * 0.16)
+
+        let chinPt = face.faceContour.points.max(by: { $0.y < $1.y })
+            ?? CGPoint(x: box.midX, y: box.maxY)
+        let noseC = face.nose.points.isEmpty
+            ? CGPoint(x: box.midX, y: box.minY + box.height * 0.56)
+            : face.nose.centroid
+        let mouthC = face.outerLips.points.isEmpty
+            ? CGPoint(x: box.midX, y: box.minY + box.height * 0.74)
+            : face.outerLips.centroid
+
+        let leftCorner = face.outerLips.points.min(by: { $0.x < $1.x })
+            ?? CGPoint(x: mouthC.x - box.width * 0.17, y: mouthC.y)
+        let rightCorner = face.outerLips.points.max(by: { $0.x < $1.x })
+            ?? CGPoint(x: mouthC.x + box.width * 0.17, y: mouthC.y)
+
+        self.faceCenterAndSize = SIMD4<Float>(Float(box.midX), Float(box.midY), Float(box.width), Float(box.height))
+        self.leftEyeAndRadius = SIMD4<Float>(Float(leftEyeC.x), Float(leftEyeC.y), Float(eyeW * 0.75), 0)
+        self.rightEyeAndChin = SIMD4<Float>(Float(rightEyeC.x), Float(rightEyeC.y), Float(chinPt.x), Float(chinPt.y))
+        self.noseAndMouth = SIMD4<Float>(Float(noseC.x), Float(noseC.y), Float(mouthC.x), Float(mouthC.y))
+        self.mouthCorners = SIMD4<Float>(Float(leftCorner.x), Float(leftCorner.y), Float(rightCorner.x), Float(rightCorner.y))
+    }
+
+    public static let empty = GPUFaceWarpAnchor(
+        faceCenterAndSize: SIMD4<Float>(0.5, 0.5, 0, 0),
+        leftEyeAndRadius: SIMD4<Float>(0, 0, 0, 0),
+        rightEyeAndChin: SIMD4<Float>(0, 0, 0, 0),
+        noseAndMouth: SIMD4<Float>(0, 0, 0, 0),
+        mouthCorners: SIMD4<Float>(0, 0, 0, 0)
+    )
+
+    public init(
+        faceCenterAndSize: SIMD4<Float>,
+        leftEyeAndRadius: SIMD4<Float>,
+        rightEyeAndChin: SIMD4<Float>,
+        noseAndMouth: SIMD4<Float>,
+        mouthCorners: SIMD4<Float>
+    ) {
+        self.faceCenterAndSize = faceCenterAndSize
+        self.leftEyeAndRadius = leftEyeAndRadius
+        self.rightEyeAndChin = rightEyeAndChin
+        self.noseAndMouth = noseAndMouth
+        self.mouthCorners = mouthCorners
+    }
+}
+
+public struct GPUAIBeautyUniforms: Sendable {
+    public var reshapeParams0: SIMD4<Float>     // x=slimFace, y=eyeEnlarge, z=noseSlim, w=chinSculpt
+    public var reshapeParams1: SIMD4<Float>     // x=smileLift, y=studioRelight, z=glassSkinGlow, w=smartDetailClarity
+    public var overlayParams: SIMD4<Float>      // x=showMaskOverlay, y=maskOverlayOpacity, z=splitPosition, w=unused
+    public var compareMode: Int32               // 0=edited, 1=split, 2=before
+    public var faceCount: Int32                 // 0..4
+    public var pad0: Int32
+    public var pad1: Int32
+
+    public init(
+        settings: RetouchSettings,
+        compareMode: CompareMode,
+        splitPosition: Float,
+        faceCount: Int
+    ) {
+        let masterOn: Float = settings.aiBeauty.enabled ? 1.0 : 0.0
+        let reshapeMul: Float = (settings.aiBeauty.enabled && settings.aiBeauty.faceReshapeEnabled) ? 1.0 : 0.0
+        let radMul: Float = (settings.aiBeauty.enabled && settings.aiBeauty.radianceEnabled) ? 1.0 : 0.0
+
+        self.reshapeParams0 = SIMD4<Float>(
+            settings.aiBeauty.slimFace * reshapeMul,
+            settings.aiBeauty.eyeEnlarge * reshapeMul,
+            settings.aiBeauty.noseSlim * reshapeMul,
+            settings.aiBeauty.chinSculpt * reshapeMul
+        )
+        self.reshapeParams1 = SIMD4<Float>(
+            settings.aiBeauty.smileLift * reshapeMul,
+            settings.aiBeauty.studioRelight * radMul * masterOn,
+            settings.aiBeauty.glassSkinGlow * radMul * masterOn,
+            settings.aiBeauty.smartDetailClarity * radMul * masterOn
+        )
+        self.overlayParams = SIMD4<Float>(
+            settings.skinMask.showMaskOverlay ? 1.0 : 0.0,
+            settings.skinMask.overlayOpacity,
+            splitPosition,
+            0
+        )
+        self.compareMode = {
+            switch compareMode {
+            case .edited: return 0
+            case .splitVertical: return 1
+            case .beforeOnly: return 2
+            }
+        }()
+        self.faceCount = Int32(min(faceCount, 4))
+        self.pad0 = 0
+        self.pad1 = 0
+    }
 }

@@ -241,13 +241,15 @@ kernel void computeSkinMask(
         }
     }
 
-    // Apply user's manual Mask + / Mask - brush overrides seamlessly
-    if (manual > 0.505f) {
-        float addAmount = clamp((manual - 0.5f) * 2.0f, 0.0f, 1.0f);
-        mask = max(mask, addAmount);
-    } else if (manual < 0.495f) {
-        float keepFactor = clamp(manual * 2.0f, 0.0f, 1.0f);
-        mask *= keepFactor;
+    // Apply user's manual Mask + / Mask - brush overrides seamlessly (when Manual Mask is ON)
+    if (u.maskParams2.z > 0.5f) {
+        if (manual > 0.505f) {
+            float addAmount = clamp((manual - 0.5f) * 2.0f, 0.0f, 1.0f);
+            mask = max(mask, addAmount);
+        } else if (manual < 0.495f) {
+            float keepFactor = clamp(manual * 2.0f, 0.0f, 1.0f);
+            mask *= keepFactor;
+        }
     }
 
     skinMaskOut.write(float4(clamp(mask, 0.0f, 1.0f), 0.0f, 0.0f, 1.0f), gid);
@@ -493,25 +495,6 @@ kernel void skinAndMakeupComposite(
     float2 uv = (float2(gid) + 0.5f) / size;
 
     float4 origSample = sourceTex.sample(linSampler, uv);
-
-    // Compare mode: Before Only
-    if (u.compareMode == 2) {
-        finalOut.write(origSample, gid);
-        return;
-    }
-
-    // Compare mode: Split Vertical (left side = original)
-    if (u.compareMode == 1) {
-        float dividerWidth = max(1.5f / size.x, 0.0012f);
-        if (abs(uv.x - u.splitPosition) < dividerWidth) {
-            finalOut.write(float4(1.0f, 1.0f, 1.0f, 1.0f), gid);
-            return;
-        }
-        if (uv.x < u.splitPosition) {
-            finalOut.write(origSample, gid);
-            return;
-        }
-    }
 
     float3 healed     = healedTex.sample(linSampler, uv).rgb;
     float3 fineBlur   = fineBlurTex.sample(linSampler, uv).rgb;
@@ -762,13 +745,224 @@ kernel void skinAndMakeupComposite(
         color = mix(color, whitened, teethMask * enamelWeight * 0.88f);
     }
 
-    // =========================================================================
-    // 4. SKIN MASK RUBYLITH OVERLAY (SkinFiner-style visual mask check)
-    // =========================================================================
-    if (u.maskParams1.w > 0.5f) {
-        float3 overlayTint = float3(1.0f, 0.24f, 0.46f);
-        color = mix(color, overlayTint, skinMask * u.maskOverlayOpacity);
+    finalOut.write(float4(clamp(color, 0.0f, 1.0f), origSample.a), gid);
+}
+
+// MARK: - Pass 5: AI Beauty Face Sculpt (RBF Landmark Warp), 3D Studio Relight, Glass Glow & Split View
+
+struct GPUFaceWarpAnchor {
+    float4 faceCenterAndSize;   // x=cx, y=cy, z=width, w=height
+    float4 leftEyeAndRadius;    // x=lx, y=ly, z=eyeRadius
+    float4 rightEyeAndChin;     // x=rx, y=ry, z=chinX, w=chinY
+    float4 noseAndMouth;        // x=noseX, y=noseY, z=mouthX, w=mouthY
+    float4 mouthCorners;        // x=leftCornerX, y=leftCornerY, z=rightCornerX, w=rightCornerY
+};
+
+struct GPUAIBeautyUniforms {
+    float4 reshapeParams0;      // x=slimFace, y=eyeEnlarge, z=noseSlim, w=chinSculpt
+    float4 reshapeParams1;      // x=smileLift, y=studioRelight, z=glassSkinGlow, w=smartDetailClarity
+    float4 overlayParams;       // x=showMaskOverlay, y=maskOverlayOpacity, z=splitPosition
+    int    compareMode;         // 0=edited, 1=split, 2=before
+    int    faceCount;
+    int    pad0;
+    int    pad1;
+};
+
+/// Smooth local radial displacement (inverse warp: pulls pixels from target toward source).
+inline float2 localPushWarp(float2 p, float2 origin, float2 direction, float radius, float strength) {
+    float dist = length(p - origin);
+    if (dist >= radius || radius <= 1e-5f || abs(strength) <= 1e-5f) return float2(0.0f);
+    float normD = dist / radius;
+    float falloff = (1.0f - normD * normD);
+    falloff = falloff * falloff;
+    // Inverse sampling moves lookup UV opposite to desired visual displacement
+    return -direction * (falloff * strength);
+}
+
+/// Smooth radial scale (eye enlarge): strength > 0 enlarges region around center.
+inline float2 localScaleWarp(float2 p, float2 center, float radius, float strength) {
+    float2 d = p - center;
+    float dist = length(d);
+    if (dist >= radius || radius <= 1e-5f || abs(strength) <= 1e-5f) return float2(0.0f);
+    float normD = dist / radius;
+    float factor = (1.0f - normD * normD);
+    factor = factor * factor;
+    return -d * (factor * strength);
+}
+
+kernel void aiBeautyReshapeAndFinish(
+    texture2d<float, access::sample> sourceTex     [[texture(0)]],
+    texture2d<float, access::sample> compositedTex [[texture(1)]],
+    texture2d<float, access::sample> fineBlurTex   [[texture(2)]],
+    texture2d<float, access::sample> skinMaskTex   [[texture(3)]],
+    texture2d<float, access::write>  finalOut      [[texture(4)]],
+    constant GPUAIBeautyUniforms&    ai            [[buffer(0)]],
+    constant GPUFaceWarpAnchor*      faces         [[buffer(1)]],
+    uint2 gid                                      [[thread_position_in_grid]]
+) {
+    uint w = finalOut.get_width();
+    uint h = finalOut.get_height();
+    if (gid.x >= w || gid.y >= h) return;
+
+    constexpr sampler linSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 size = float2(w, h);
+    float2 uv = (float2(gid) + 0.5f) / size;
+
+    float4 origSample = sourceTex.sample(linSampler, uv);
+
+    // Compare mode: Before Only
+    if (ai.compareMode == 2) {
+        finalOut.write(origSample, gid);
+        return;
     }
 
-    finalOut.write(float4(clamp(color, 0.0f, 1.0f), origSample.a), gid);
+    // Compare mode: Split Vertical (left side = original before retouch & reshape)
+    if (ai.compareMode == 1) {
+        float splitX = ai.overlayParams.z;
+        float dividerWidth = max(1.5f / size.x, 0.0012f);
+        if (abs(uv.x - splitX) < dividerWidth) {
+            finalOut.write(float4(1.0f, 1.0f, 1.0f, 1.0f), gid);
+            return;
+        }
+        if (uv.x < splitX) {
+            finalOut.write(origSample, gid);
+            return;
+        }
+    }
+
+    // 1. Compute smooth landmark-guided AI Face Sculpt inverse UV displacement
+    float2 warpedUV = uv;
+    float slimFace   = ai.reshapeParams0.x;
+    float eyeEnlarge = ai.reshapeParams0.y;
+    float noseSlim   = ai.reshapeParams0.z;
+    float chinSculpt = ai.reshapeParams0.w;
+    float smileLift  = ai.reshapeParams1.x;
+
+    bool hasWarp = (slimFace > 0.004f || eyeEnlarge > 0.004f || noseSlim > 0.004f || chinSculpt > 0.004f || smileLift > 0.004f);
+    int faceCount = min(ai.faceCount, 4);
+
+    if (hasWarp && faceCount > 0) {
+        float minDim = min(size.x, size.y);
+        float2 aspect = size / minDim;
+        float2 p = uv * aspect;
+        float2 totalDelta = float2(0.0f);
+
+        for (int f = 0; f < faceCount; ++f) {
+            GPUFaceWarpAnchor fa = faces[f];
+            float fw = fa.faceCenterAndSize.z;
+            float fh = fa.faceCenterAndSize.w;
+            if (fw < 0.01f || fh < 0.01f) continue;
+
+            float2 faceC = fa.faceCenterAndSize.xy * aspect;
+            float faceScale = max(fw * aspect.x, fh * aspect.y);
+
+            // A. Slim Face / V-Line Jaw (pull left & right cheek/jaw contours gently inward)
+            if (slimFace > 0.004f) {
+                float2 leftCheek  = (fa.faceCenterAndSize.xy + float2(-fw * 0.44f, fh * 0.14f)) * aspect;
+                float2 rightCheek = (fa.faceCenterAndSize.xy + float2( fw * 0.44f, fh * 0.14f)) * aspect;
+                float2 leftJaw    = (fa.faceCenterAndSize.xy + float2(-fw * 0.34f, fh * 0.34f)) * aspect;
+                float2 rightJaw   = (fa.faceCenterAndSize.xy + float2( fw * 0.34f, fh * 0.34f)) * aspect;
+                float2 targetMid  = (fa.faceCenterAndSize.xy + float2(0.0f, fh * 0.18f)) * aspect;
+
+                float rCheek = faceScale * 0.38f;
+                float rJaw   = faceScale * 0.32f;
+                float str    = slimFace * faceScale * 0.068f;
+
+                totalDelta += localPushWarp(p, leftCheek,  normalize(targetMid - leftCheek),  rCheek, str);
+                totalDelta += localPushWarp(p, rightCheek, normalize(targetMid - rightCheek), rCheek, str);
+                totalDelta += localPushWarp(p, leftJaw,    normalize(targetMid - leftJaw),    rJaw,   str * 0.92f);
+                totalDelta += localPushWarp(p, rightJaw,   normalize(targetMid - rightJaw),   rJaw,   str * 0.92f);
+            }
+
+            // B. Eye Enlarge (symmetric natural radial magnification centered on each eye)
+            if (eyeEnlarge > 0.004f) {
+                float2 lEye = fa.leftEyeAndRadius.xy * aspect;
+                float2 rEye = fa.rightEyeAndChin.xy * aspect;
+                float eyeR = max(fa.leftEyeAndRadius.z * aspect.x * 2.15f, faceScale * 0.14f);
+                float eyeStr = eyeEnlarge * 0.24f;
+                totalDelta += localScaleWarp(p, lEye, eyeR, eyeStr);
+                totalDelta += localScaleWarp(p, rEye, eyeR, eyeStr);
+            }
+
+            // C. Nose Slim (pull left & right nose wings gently toward nose axis)
+            if (noseSlim > 0.004f) {
+                float2 noseC = fa.noseAndMouth.xy * aspect;
+                float2 noseL = (fa.noseAndMouth.xy + float2(-fw * 0.11f, fh * 0.02f)) * aspect;
+                float2 noseR = (fa.noseAndMouth.xy + float2( fw * 0.11f, fh * 0.02f)) * aspect;
+                float noseRRad = faceScale * 0.15f;
+                float noseStr = noseSlim * faceScale * 0.032f;
+                totalDelta += localPushWarp(p, noseL, normalize(noseC - noseL), noseRRad, noseStr);
+                totalDelta += localPushWarp(p, noseR, normalize(noseC - noseR), noseRRad, noseStr);
+            }
+
+            // D. V-Chin Sculpt (gentle upward & inward taper at chin tip)
+            if (chinSculpt > 0.004f) {
+                float2 chinP = fa.rightEyeAndChin.zw * aspect;
+                float chinRad = faceScale * 0.26f;
+                float chinStr = chinSculpt * faceScale * 0.042f;
+                totalDelta += localPushWarp(p, chinP, normalize(faceC - chinP), chinRad, chinStr);
+            }
+
+            // E. Smile Lift (subtly elevate mouth corners upward and outward)
+            if (smileLift > 0.004f) {
+                float2 ml = fa.mouthCorners.xy * aspect;
+                float2 mr = fa.mouthCorners.zw * aspect;
+                float mRad = faceScale * 0.13f;
+                float mStr = smileLift * faceScale * 0.024f;
+                totalDelta += localPushWarp(p, ml, normalize(float2(-0.35f, -1.0f)), mRad, mStr);
+                totalDelta += localPushWarp(p, mr, normalize(float2( 0.35f, -1.0f)), mRad, mStr);
+            }
+        }
+
+        warpedUV = clampUV((p + totalDelta) / aspect);
+    }
+
+    float4 compSample = compositedTex.sample(linSampler, warpedUV);
+    float3 color = compSample.rgb;
+    float skinMask = skinMaskTex.sample(linSampler, warpedUV).r;
+
+    // 2. AI Studio 3D Relighting (Balanced Soft Key-Fill on Face)
+    float studioRelight = ai.reshapeParams1.y;
+    if (studioRelight > 0.005f && faceCount > 0) {
+        float faceLightField = 0.0f;
+        for (int f = 0; f < faceCount; ++f) {
+            float4 fc = faces[f].faceCenterAndSize;
+            if (fc.z < 0.01f || fc.w < 0.01f) continue;
+            float2 d = (warpedUV - fc.xy) / max(fc.zw * float2(0.75f, 0.85f), float2(0.02f));
+            float radial = exp(-dot(d, d) * 1.15f);
+            faceLightField = max(faceLightField, radial);
+        }
+        float l = luma709(color);
+        // Lift facial shadows more than bright highlights to preserve highlight rolloff
+        float shadowCurve = (1.0f - smoothstep(0.32f, 0.88f, l));
+        float lift = faceLightField * (0.04f + shadowCurve * 0.13f) * studioRelight;
+        color = clamp(color * (1.0f + lift * 1.35f) + float3(lift * 0.30f, lift * 0.27f, lift * 0.23f), 0.0f, 1.0f);
+    }
+
+    // 3. AI Korean Glass Skin Dewy Glow (Subtle Translucent Specular Radiance on Skin)
+    float glassGlow = ai.reshapeParams1.z;
+    if (glassGlow > 0.005f && skinMask > 0.02f) {
+        float3 softGlow = fineBlurTex.sample(linSampler, warpedUV).rgb;
+        float l = luma709(softGlow);
+        float glowBand = smoothstep(0.42f, 0.84f, l);
+        float3 screenBloom = 1.0f - (1.0f - color) * (1.0f - softGlow * 0.38f);
+        color = mix(color, clamp(screenBloom, 0.0f, 1.0f), skinMask * glowBand * glassGlow * 0.58f);
+    }
+
+    // 4. AI Smart Detail Clarity (Crisp Eyes, Lashes, Brows & Hair while keeping Skin Smooth)
+    float smartClarity = ai.reshapeParams1.w;
+    if (smartClarity > 0.005f) {
+        float3 fineRef = fineBlurTex.sample(linSampler, warpedUV).rgb;
+        float3 detail = color - fineRef;
+        float nonSkinWeight = 1.0f - skinMask * 0.85f;
+        color = clamp(color + detail * (smartClarity * 0.95f * nonSkinWeight), 0.0f, 1.0f);
+    }
+
+    // 5. Skin Mask Rubylith Overlay (drawn on top of final warped view)
+    if (ai.overlayParams.x > 0.5f) {
+        float3 overlayTint = float3(1.0f, 0.24f, 0.46f);
+        color = mix(color, overlayTint, skinMask * ai.overlayParams.y);
+    }
+
+    finalOut.write(float4(clamp(color, 0.0f, 1.0f), compSample.a), gid);
 }

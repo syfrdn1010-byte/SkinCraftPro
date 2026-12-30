@@ -77,6 +77,18 @@ public struct ContentView: View {
             .controlSize(.small)
             .disabled(vm.originalCGImage == nil || vm.isAnalyzingFace)
 
+            Button {
+                vm.activeTab = .aiBeauty
+                vm.runAIBeautyAuto()
+            } label: {
+                Label("AI Beauty", systemImage: "wand.and.stars")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.purple)
+            .controlSize(.small)
+            .disabled(vm.originalCGImage == nil || vm.isAnalyzingFace)
+            .help("Analisis wajah & terapkan AI Auto Beauty sekali klik")
+
             Spacer()
 
             // Before / Split / Edited Compare Mode

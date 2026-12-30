@@ -144,6 +144,7 @@ public enum SkinSelectionScope: String, CaseIterable, Codable, Identifiable, Sen
 
 public struct SkinMaskSettings: Codable, Equatable, Sendable {
     public var autoDetectEnabled: Bool = true
+    public var manualMaskEnabled: Bool = true
     public var selectionScope: SkinSelectionScope = .faceAndNeck
     public var excludeHairAndClothing: Bool = true
     public var edgeBarrierStrength: Float = 0.72  // 0..1 how strictly mask stops at collars, hair & cloth edges
@@ -161,6 +162,8 @@ public struct SkinMaskSettings: Codable, Equatable, Sendable {
 // MARK: - Skin Smoothing & Repair (Perbaiki Kulit - Frequency Separation)
 
 public struct SkinSmoothingSettings: Codable, Equatable, Sendable {
+    public var textureSmoothingEnabled: Bool = true
+    public var imperfectionRepairEnabled: Bool = true
     public var overallSmoothness: Float = 0.45   // Master smoothing amount (0..1)
     public var fineTexture: Float = 0.35         // Small pores / fine grain (0..1)
     public var mediumDefects: Float = 0.50       // Medium unevenness / blotches (0..1)
@@ -177,6 +180,8 @@ public struct SkinSmoothingSettings: Codable, Equatable, Sendable {
 // MARK: - Blemish & Acne Removal (Hilangkan Jerawat)
 
 public struct BlemishRemovalSettings: Codable, Equatable, Sendable {
+    public var autoAcneEnabled: Bool = true
+    public var manualSpotsEnabled: Bool = true
     public var autoAcneRemoval: Float = 0.45     // Automatic acne/pimple detection & healing (0..1)
     public var spotSensitivity: Float = 0.55     // Threshold for distinguishing blemishes vs natural texture (0..1)
     public var acneSize: Float = 0.50            // Target blemish diameter scale (0..1)
@@ -226,6 +231,8 @@ public struct MakeupSettings: Codable, Equatable, Sendable {
 // MARK: - Skin Tone & Color Grading
 
 public struct SkinToneSettings: Codable, Equatable, Sendable {
+    public var harmonizationEnabled: Bool = true
+    public var colorBalanceEnabled: Bool = true
     public var evenSkinTone: Float = 0.35        // Harmonize skin hue variance toward median skin tone (0..1)
     public var warmth: Float = 0.0               // -1..1 (cool to warm)
     public var tint: Float = 0.0                 // -1..1 (green to magenta)
@@ -238,6 +245,49 @@ public struct SkinToneSettings: Codable, Equatable, Sendable {
     public init() {}
 }
 
+// MARK: - AI Beauty Settings (Neural Analysis + Landmark Face Sculpt + Studio Relight)
+
+public enum AIBeautyStyle: String, CaseIterable, Codable, Identifiable, Sendable {
+    case naturalAI = "Natural AI"
+    case koreanGlass = "Glass Skin"
+    case studioEditorial = "Editorial"
+    case bridalGlam = "Bridal Glam"
+
+    public var id: String { rawValue }
+
+    public var summary: String {
+        switch self {
+        case .naturalAI: return "Retouch cerdas seimbang sesuai kondisi kulit foto asli"
+        case .koreanGlass: return "Kulit bening glowing dewy, mata cerah & V-line lembut"
+        case .studioEditorial: return "Standar majalah: bebas minyak, tekstur rata & kontur tegas"
+        case .bridalGlam: return "Cerah hangat romantis dengan makeup harmonis & gigi putih"
+        }
+    }
+}
+
+public struct AIBeautySettings: Codable, Equatable, Sendable {
+    public var enabled: Bool = true
+    public var faceReshapeEnabled: Bool = false
+    public var radianceEnabled: Bool = false
+
+    public var style: AIBeautyStyle = .naturalAI
+    public var masterStrength: Float = 0.70      // 0..1 scales AI Auto Beauty recommendations
+
+    // Landmark-guided AI Face Sculpt & Reshape (Metal RBF warp)
+    public var slimFace: Float = 0.0             // 0..1 slim cheeks & jawline
+    public var eyeEnlarge: Float = 0.0           // 0..1 natural eye enlargement
+    public var noseSlim: Float = 0.0             // 0..1 slim nose wings
+    public var chinSculpt: Float = 0.0           // 0..1 subtle V-chin taper
+    public var smileLift: Float = 0.0            // 0..1 subtle lip-corner lift
+
+    // AI Studio Relighting & Glass Skin Radiance
+    public var studioRelight: Float = 0.0        // 0..1 balanced 3D facial fill light
+    public var glassSkinGlow: Float = 0.0        // 0..1 subtle translucent specular radiance
+    public var smartDetailClarity: Float = 0.0   // 0..1 micro-clarity on eyes/brows/hair
+
+    public init() {}
+}
+
 // MARK: - Master Retouch Settings
 
 public struct RetouchSettings: Codable, Equatable, Sendable {
@@ -246,6 +296,7 @@ public struct RetouchSettings: Codable, Equatable, Sendable {
     public var blemish = BlemishRemovalSettings()
     public var makeup = MakeupSettings()
     public var skinTone = SkinToneSettings()
+    public var aiBeauty = AIBeautySettings()
 
     public init() {}
 
@@ -253,6 +304,8 @@ public struct RetouchSettings: Codable, Equatable, Sendable {
 
     private static func makeClean() -> RetouchSettings {
         var s = RetouchSettings()
+        s.smoothing.textureSmoothingEnabled = false
+        s.smoothing.imperfectionRepairEnabled = false
         s.smoothing.overallSmoothness = 0
         s.smoothing.fineTexture = 0
         s.smoothing.mediumDefects = 0
@@ -261,6 +314,7 @@ public struct RetouchSettings: Codable, Equatable, Sendable {
         s.smoothing.reduceRedness = 0
         s.smoothing.underEyeBrighten = 0
         s.smoothing.wrinkleSoften = 0
+        s.blemish.autoAcneEnabled = false
         s.blemish.autoAcneRemoval = 0
         s.makeup.lipsEnabled = false
         s.makeup.blushEnabled = false
@@ -272,7 +326,12 @@ public struct RetouchSettings: Codable, Equatable, Sendable {
         s.makeup.teethWhitening = 0
         s.makeup.lipGloss = 0
         s.makeup.lipSmoothing = 0
+        s.skinTone.harmonizationEnabled = false
+        s.skinTone.colorBalanceEnabled = false
         s.skinTone.evenSkinTone = 0
+        s.aiBeauty.enabled = false
+        s.aiBeauty.faceReshapeEnabled = false
+        s.aiBeauty.radianceEnabled = false
         return s
     }
 }
